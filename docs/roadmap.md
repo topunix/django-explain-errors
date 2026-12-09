@@ -137,7 +137,7 @@ compared, and each run changes one variable relative to the previous baseline.
    Cases from real-world-fixtures are included when available.
    Give the judge the retrieved context for every arm, or correct source-derived details
    score as fabrication (ties to the existing judge limitation in `evals/README.md`; see
-   judge-retrieved-context).
+   PR #112 and the "Judge sources" section of `evals/README.md`).
    Record win rate, tokens, latency, and cost per arm in `evals/README.md`.
    Report each arm's results split by overlap, per overlap-stratified-results.
    Also report, for each arm and each fixture, where the `expected_fix_location` chunk landed:
