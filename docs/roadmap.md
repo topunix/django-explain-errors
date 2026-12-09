@@ -30,55 +30,6 @@ pinned-frame-retrieval as the product payoff of the arms eval, then eval-fix-val
 small user-facing items, then docs links. The judge must be validated before arms are
 compared, and each run changes one variable relative to the previous baseline.
 
-1. **judge-retrieved-context** (harness work): let the judge verify claims that come from
-   project source the generator read but the judge was not shown.
-   Problem, corrected against `main` (a42880f): the judge is not limited to the traceback
-   and known facts. `evals/judge.py` already has a "Relevant project source" section, built
-   by `_build_judge_source` in `evals/run.py` and identical for both sides. But that section
-   is only the failing function, the `urls.py` route to the view, and the templates a fixture
-   names. It excludes files the RAG-on retriever can return, such as `settings.py`. A correct
-   detail RAG-on read from such a file is then marked "absent" at best, and can be marked
-   "contradicted" at worst.
-   Evidence: Evals #9, missing_tag_library run 1. The judge penalized RAG-on for an
-   `INSTALLED_APPS` list that came from the retrieved `settings.py`, and RAG-off won despite
-   a claim the judge itself marked contradicted. The fixture's `expected_fix_location` is
-   `fixture_app/settings.py:INSTALLED_APPS`, a file the judge source section never includes.
-   Change: extend the judge's source section so source-derived claims can be verified.
-   Decided: keep the judge's context symmetric. The same source section goes to the judge for
-   both sides of a comparison, so it cannot reveal which side is RAG-on. Extend it to include
-   config files such as `settings.py` when the fixture's `expected_fix_location` is there
-   (for missing_tag_library, the `INSTALLED_APPS` setting, extracted as the named setting and
-   not the whole file, in keeping with `_build_judge_source`'s rule against noisy excerpts and
-   so no secret-bearing settings reach the judge provider).
-   Rejected: passing RAG-on's retrieved chunks only with the RAG-on answer. It reveals which
-   side is RAG-on and undermines the A/B position randomization.
-   Comparability: changing judge inputs breaks comparison with the gpt-6-luna baseline and Evals #9. A new baseline run
-   is required after this lands, and judge-calibration-set agreement should be re-checked
-   because the judge prompt inputs changed.
-   Also: record the judge's evidence per run. Write each fixture's judge source section (the
-   `source_text` from `format_source_section(_build_judge_source(...))` in `evals/run.py`), or
-   its sha256, into the results JSON. Today it is rebuilt every run and never persisted, so a
-   score change cannot be checked against whether the judge's evidence changed (fixture edits
-   or a refactor of `_build_judge_source` would shift it silently). Land this with the source
-   section change so the new baseline is the first run with recorded judge inputs.
-   Credit: suggested by a reader of the eval write-up.
-   Baseline: the gpt-6-luna run (results file `20261022T005116Z.json`, commit 6c01b59;
-   generator `gpt-6-luna`, judge `anthropic/claude-sonnet-5`, runs=3, seed=42, all 15
-   fixtures) is the baseline for this change. RAG-on 28, RAG-off 7, ties 9, 1 judge failure,
-   0 generation failures. With RAG, quality is at parity with Evals #9 (no_fabrication 39/44
-   vs 39/45, fix_would_work 43/44 vs 44/45); without RAG, gpt-6-luna is better
-   (no_fabrication 28 vs 26, points_to_fix_location 28 vs 22). Generator cost per full run
-   $0.0150 vs $0.0195; latency about 25% slower in a same-machine probe (p50 3.89s vs 3.14s).
-   Evals #9 (commit a42880f; generator `gpt-4o-mini`; RAG-on 37, RAG-off 4, ties 4) stays
-   referenced as the pre-migration baseline; do not overwrite or delete its results file.
-   Sequencing: change one variable at a time, so do not combine this with a generator model
-   change. Its comparison point is the gpt-6-luna run, not Evals #9.
-   Relates to: retrieval-arms-eval, whose "give the judge the retrieved context for every
-   arm" requirement builds on this entry and may need more for arms with new context sources.
-   Verify: `_build_judge_source` in `evals/run.py` on `main` adds the config file named by
-   `expected_fix_location` (for missing_tag_library, the `INSTALLED_APPS` setting).
-   Verify: results JSON from an Evals run on `main` records the judge source section (or its sha256) per fixture.
-
 2. **judge-calibration-set** (harness work): measure how often the judge agrees with a
    human, instead of assuming it.
    `evals/spotcheck.py` covers one failure direction only: claims marked "contradicted"
@@ -126,8 +77,6 @@ compared, and each run changes one variable relative to the previous baseline.
    Reading the result: if RAG-on still wins on no-overlap comparisons, the overlap is not
    what drives its advantage. If the advantage disappears there, say so in `evals/README.md`
    and restate the headline result accordingly.
-   Sequencing: after judge-retrieved-context, so overlap is measured against the judge
-   inputs that will actually be used.
    Prerequisite for retrieval-arms-eval, which reports each arm split by overlap.
    Credit: suggested by a reader of the eval write-up.
    Verify: `evals/README.md` on `main` reports results split by overlap.
