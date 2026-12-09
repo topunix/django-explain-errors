@@ -191,9 +191,11 @@ BACKOFF_MAX_SECONDS = 30.0
 # Output-token cap for each judge call. Without it the provider reserves
 # credit for the model's full output allowance (128k tokens) on every
 # in-flight request, and at the default judge concurrency that reservation
-# alone can trigger HTTP 402 on a small balance. Observed judge replies are
-# 2.7k to 5.5k completion tokens, well under this cap.
-JUDGE_MAX_TOKENS = 16000
+# alone can trigger HTTP 402 on a small balance. Observed judge replies
+# reach about 12k completion tokens (longest 11,974 in the first full
+# baseline run); a reply that hits the cap becomes a judge failure, so the
+# cap leaves roughly 2.7x headroom.
+JUDGE_MAX_TOKENS = 32000
 
 # Jitter must never touch the position rng passed to `compare`: drawing from
 # it would shift every later A/B assignment depending on how many retries
