@@ -164,11 +164,12 @@ failure. The judge client is built with `max_retries=0`, so every retry is
 done and counted by the harness. If you see retries in the results, lower
 `--judge-concurrency`.
 
-Each judge call caps output at `JUDGE_MAX_TOKENS` (16000, in
+Each judge call caps output at `JUDGE_MAX_TOKENS` (32000, in
 `evals/judge.py`). Without a cap the provider reserves credit for the judge
 model's full output allowance on every in-flight call, which at the default
-concurrency can fail with HTTP 402 on a small balance; observed judge
-replies are 2.7k to 5.5k completion tokens.
+concurrency can fail with HTTP 402 on a small balance. Observed judge
+replies reach about 12k completion tokens; a reply that hits the cap is
+recorded as a judge failure.
 
 ### `--seed N`
 
