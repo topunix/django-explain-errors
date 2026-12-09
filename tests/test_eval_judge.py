@@ -416,6 +416,19 @@ def _flaky_client(errors, then=VALID_RESPONSE):
     return client
 
 
+class CompareMaxTokensTest(unittest.TestCase):
+
+    def test_judge_request_caps_output_tokens(self):
+        from evals.judge import JUDGE_MAX_TOKENS
+
+        client = _client_returning(VALID_RESPONSE)
+
+        compare(client, "m", "tb", _make_fixture(), "src", "off", "on", rng=_FixedRng(0.1))
+
+        _, kwargs = client.chat.completions.create.call_args
+        self.assertEqual(kwargs["max_tokens"], JUDGE_MAX_TOKENS)
+
+
 class CompareRetryTest(unittest.TestCase):
 
     def test_pre_drawn_position_is_used_and_rng_untouched(self):

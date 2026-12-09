@@ -188,6 +188,13 @@ MAX_ATTEMPTS = 5
 BACKOFF_BASE_SECONDS = 1.0
 BACKOFF_MAX_SECONDS = 30.0
 
+# Output-token cap for each judge call. Without it the provider reserves
+# credit for the model's full output allowance (128k tokens) on every
+# in-flight request, and at the default judge concurrency that reservation
+# alone can trigger HTTP 402 on a small balance. Observed judge replies are
+# 2.7k to 5.5k completion tokens, well under this cap.
+JUDGE_MAX_TOKENS = 16000
+
 # Jitter must never touch the position rng passed to `compare`: drawing from
 # it would shift every later A/B assignment depending on how many retries
 # happened to occur.
@@ -221,6 +228,7 @@ def _create_with_retry(client, model, prompt, max_attempts, sleep):
             response = client.chat.completions.create(
                 model=model,
                 messages=[{"role": "user", "content": prompt}],
+                max_tokens=JUDGE_MAX_TOKENS,
             )
             return response, retries
         except Exception as exc:
