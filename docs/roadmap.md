@@ -25,34 +25,16 @@ Sequencing below follows from that.
 
 ## Sequenced queue
 
-Sequencing: judge validation and retrieval comparison come first, then
-pinned-frame-retrieval as the product payoff of the arms eval, then eval-fix-validity, then
-small user-facing items, then docs links. The judge must be validated before arms are
-compared, and each run changes one variable relative to the previous baseline.
+Sequencing: overlap-stratified-results, eval-fix-validity, and real-world-fixtures
+come first, then retrieval-arms-eval, then judge-calibration-set. Results scored by the
+judge before that judge configuration passes calibration are provisional: report them
+as provisional in `evals/README.md`, and apply no decision rule and restate no headline
+result from them. If calibration fails, fix the judge prompt, re-calibrate, and re-run
+them. Then pinned-frame-retrieval as the product payoff of the arms eval, then small
+user-facing items, then docs links. Each run changes one variable relative to the
+previous baseline.
 
-2. **judge-calibration-set** (harness work): measure how often the judge agrees with a
-   human, instead of assuming it.
-   `evals/spotcheck.py` covers one failure direction only: claims marked "contradicted"
-   that still name real source identifiers, on a filtered sample. It never checks claims
-   marked "verified" or "absent", and never checks the per-question answers or the A/B
-   winner.
-   Shape: from one results file, draw 50 claims and 15 pairwise comparisons (one per
-   fixture). Stratify the claims so each status (verified, contradicted, absent) has at
-   least 10, and fill the rest at random; "contradicted" is rare, so a purely random draw
-   would leave it too thin to measure. A script presents each item to the human grader with
-   the judge's verdict hidden: the claim plus its source excerpt, or the two explanations
-   plus the fixture's known cause. Store the human labels in `evals/calibration/`. A second
-   script compares the judge with the human labels and reports agreement overall, per claim
-   status, per question, and for the winner.
-   Thresholds: at least 85% overall claim agreement, at least 75% for each claim status,
-   and winner agreement on at least 12 of 15 comparisons. Below any threshold, results from
-   that judge configuration are reported as provisional, not as findings, until the judge
-   prompt is fixed and re-calibrated.
-   Use: re-run the agreement check whenever the judge prompt or judge model changes. Report
-   the agreement rates in `evals/README.md` next to the results they qualify.
-   Verify: `evals/README.md` on `main` reports a judge-human agreement rate.
-
-3. **overlap-stratified-results** (harness work): measure the judge/retriever overlap bias
+1. **overlap-stratified-results** (harness work): measure the judge/retriever overlap bias
    instead of only caveating it.
    The judge checks claims against the failing function's source (`_build_judge_source` in
    `evals/run.py`), which RAG-on often retrieves too, so part of RAG-on's `no_fabrication`
@@ -77,11 +59,40 @@ compared, and each run changes one variable relative to the previous baseline.
    Reading the result: if RAG-on still wins on no-overlap comparisons, the overlap is not
    what drives its advantage. If the advantage disappears there, say so in `evals/README.md`
    and restate the headline result accordingly.
+   If this runs before judge-calibration-set, report the split as provisional.
    Prerequisite for retrieval-arms-eval, which reports each arm split by overlap.
    Credit: suggested by a reader of the eval write-up.
    Verify: `evals/README.md` on `main` reports results split by overlap.
 
-4. **real-world-fixtures** (harness work, not started): add fixtures drawn from real
+2. **eval-fix-validity**: a second eval track that asks whether the suggested fix
+   works, not just whether the explanation reads better. For each fixture, the
+   harness (not the package) turns the explanation's suggested fix into a patch,
+   applies it to a temporary copy of `evals/fixture_app/`, re-hits the fixture URL,
+   and records the result. Report four rates per condition (RAG-on and RAG-off):
+   explained (diagnosis matches `expected_cause`), fix proposed, patch applied
+   cleanly, verified.
+   The pass condition is the gap to close first. Fixtures are URLs, not tests, and
+   "no 500 on re-request" is too weak: a patch that wraps the view in
+   `try/except` passes it. Each fixture needs its own oracle (expected status
+   code plus a response assertion, or a small test per fixture) written before any
+   patch is generated.
+   Why it matters: a passing oracle is ground truth that no LLM judge can
+   misread, which answers the judge limitation recorded in `evals/README.md`
+   (correct source-derived details scored as fabrication). It also tests whether
+   RAG's measured value (specificity) carries through to correct fixes, or only
+   to more specific prose.
+   Scope: harness only. A fix-and-verify mode inside the package (patch, apply in
+   a worktree, rerun tests) is out of scope. It overlaps coding agents, which
+   already do this loop, it assumes a failing test exists for a live request, and
+   executing generated code conflicts with the package's human-reader positioning.
+   Relates to: real-world-fixtures, whose stored fix diffs serve as ground truth here.
+   Does not depend on judge-calibration-set: the verified rate comes from per-fixture
+   oracles and not from the judge. Any rate scored by the judge is provisional until
+   calibration passes. Starts on the synthetic fixtures; extend to real-world-fixtures
+   once they exist.
+   Verify: `evals/README.md` on `main` reports a verified-fix rate.
+
+3. **real-world-fixtures** (harness work, not started): add fixtures drawn from real
    projects, so results do not rest only on synthetic cases written for the harness.
    Source: public Django repos with a permissive license where a GitHub issue contains a
    traceback and a linked commit fixes it.
@@ -115,7 +126,7 @@ compared, and each run changes one variable relative to the previous baseline.
    retrieval-arms-eval.
    Verify: `evals/README.md` on `main` reports a run on the real-world set.
 
-5. **retrieval-arms-eval** (harness work): compare retrieval combinations before building
+4. **retrieval-arms-eval** (harness work): compare retrieval combinations before building
    any of them. Arms:
    - (a) RAG as shipped, the baseline.
    - (b) ast only: pinned frame, no index.
@@ -153,8 +164,32 @@ compared, and each run changes one variable relative to the previous baseline.
    - Take up the retrieval-default strategic question if (b) or (e) comes close to (c).
    - Consider hybrid keyword plus vector retrieval for the package only if (f) beats (a),
      and compare it against (c) before choosing.
-   Run after judge-calibration-set, so the judge is validated before comparing arms.
+   May be built and run before judge-calibration-set. Until the judge configuration used
+   passes calibration, report results as provisional and do not apply the decision rules
+   above.
    Verify: `evals/README.md` records a harness run comparing these arms.
+
+5. **judge-calibration-set** (harness work): measure how often the judge agrees with a
+   human, instead of assuming it.
+   `evals/spotcheck.py` covers one failure direction only: claims marked "contradicted"
+   that still name real source identifiers, on a filtered sample. It never checks claims
+   marked "verified" or "absent", and never checks the per-question answers or the A/B
+   winner.
+   Shape: from one results file, draw 50 claims and 15 pairwise comparisons (one per
+   fixture). Stratify the claims so each status (verified, contradicted, absent) has at
+   least 10, and fill the rest at random; "contradicted" is rare, so a purely random draw
+   would leave it too thin to measure. A script presents each item to the human grader with
+   the judge's verdict hidden: the claim plus its source excerpt, or the two explanations
+   plus the fixture's known cause. Store the human labels in `evals/calibration/`. A second
+   script compares the judge with the human labels and reports agreement overall, per claim
+   status, per question, and for the winner.
+   Thresholds: at least 85% overall claim agreement, at least 75% for each claim status,
+   and winner agreement on at least 12 of 15 comparisons. Below any threshold, results from
+   that judge configuration are reported as provisional, not as findings, until the judge
+   prompt is fixed and re-calibrated.
+   Use: re-run the agreement check whenever the judge prompt or judge model changes. Report
+   the agreement rates in `evals/README.md` next to the results they qualify.
+   Verify: `evals/README.md` on `main` reports a judge-human agreement rate.
 
 6. **pinned-frame-retrieval**: the eval harness showed RAG-on can anchor on an adjacent
    retrieved chunk instead of the one that matters. missing_post_key redirected the fix
@@ -191,35 +226,11 @@ compared, and each run changes one variable relative to the previous baseline.
    - (a) Innermost project frame only, or every project frame.
    - (b) Fallback line window size.
    Test with the harness before and after. missing_post_key is the target case.
-   Gated: ships only if arm (c) beats arm (a) in retrieval-arms-eval.
+   Gated: ships only if arm (c) beats arm (a) in non-provisional retrieval-arms-eval results.
    Verify: the retriever path on `main` runs the `ast` pinned-frame lookup by default, with
    no switch or flag gating it.
 
-7. **eval-fix-validity**: a second eval track that asks whether the suggested fix
-   works, not just whether the explanation reads better. For each fixture, the
-   harness (not the package) turns the explanation's suggested fix into a patch,
-   applies it to a temporary copy of `evals/fixture_app/`, re-hits the fixture URL,
-   and records the result. Report four rates per condition (RAG-on and RAG-off):
-   explained (diagnosis matches `expected_cause`), fix proposed, patch applied
-   cleanly, verified.
-   The pass condition is the gap to close first. Fixtures are URLs, not tests, and
-   "no 500 on re-request" is too weak: a patch that wraps the view in
-   `try/except` passes it. Each fixture needs its own oracle (expected status
-   code plus a response assertion, or a small test per fixture) written before any
-   patch is generated.
-   Why it matters: a passing oracle is ground truth that no LLM judge can
-   misread, which answers the judge limitation recorded in `evals/README.md`
-   (correct source-derived details scored as fabrication). It also tests whether
-   RAG's measured value (specificity) carries through to correct fixes, or only
-   to more specific prose.
-   Scope: harness only. A fix-and-verify mode inside the package (patch, apply in
-   a worktree, rerun tests) is out of scope. It overlaps coding agents, which
-   already do this loop, it assumes a failing test exists for a live request, and
-   executing generated code conflicts with the package's human-reader positioning.
-   Relates to: real-world-fixtures, whose stored fix diffs serve as ground truth here.
-   Verify: `evals/README.md` on `main` reports a verified-fix rate.
-
-8. **README restructure**: move the "Debug page injection" section up, next to
+7. **README restructure**: move the "Debug page injection" section up, next to
    Usage, and trim Usage step 2, which repeats it; reduce "Async Support" to
    one line in Features; group the Configuration table by purpose (provider,
    output, limits, redaction, language); shorten the tokenizer detail in
@@ -234,35 +245,35 @@ compared, and each run changes one variable relative to the previous baseline.
    Verify: README.md has a Requirements line and the "Debug page injection"
    section appears before "Async Support".
 
-9. **django-docs-links**: cross-reference explanations to official Django documentation.
-    Ship the cheap version first: a static map of exception type plus context to a docs
-    anchor. No index, no embeddings, no build step. A real docs link is verifiable in a way
-    generated prose is not, which matters most for the learning audience and shrinks the
-    hallucination surface.
-    Resolve before starting:
-    - Django docs license terms for redistributing a derived map or index.
-    - Version pinning. URLs carry a version segment, and serving 5.2 links to a user on 4.2
-      is worse than no link.
-    - Translated docs coverage, now that `EXPLAIN_ERRORS_LANGUAGE` has shipped.
-      `docs.djangoproject.com` has translations with uneven coverage, so a localized link may
-      404 or silently fall back.
-    Sequencing: placed after editor-open-links and README restructure because its three
-    resolve-before-starting questions make it costlier than it looks, and it adds little eval
-    or retrieval signal.
-    Verify: a docs-map module (for example `explain_errors/docs_links.py`) exists on `main`.
+8. **django-docs-links**: cross-reference explanations to official Django documentation.
+   Ship the cheap version first: a static map of exception type plus context to a docs
+   anchor. No index, no embeddings, no build step. A real docs link is verifiable in a way
+   generated prose is not, which matters most for the learning audience and shrinks the
+   hallucination surface.
+   Resolve before starting:
+   - Django docs license terms for redistributing a derived map or index.
+   - Version pinning. URLs carry a version segment, and serving 5.2 links to a user on 4.2
+     is worse than no link.
+   - Translated docs coverage, now that `EXPLAIN_ERRORS_LANGUAGE` has shipped.
+     `docs.djangoproject.com` has translations with uneven coverage, so a localized link may
+     404 or silently fall back.
+   Sequencing: placed after README restructure because its three
+   resolve-before-starting questions make it costlier than it looks, and it adds little eval
+   or retrieval signal.
+   Verify: a docs-map module (for example `explain_errors/docs_links.py`) exists on `main`.
 
-10. **README positioning rewrite**: after retrieval-arms-eval, describing whatever retrieval
-    behavior has shipped by then (the outcome of the retrieval-default open question may change
-    the positioning text). Not before. The README documents shipped behavior; anything
-    earlier is a promise that has to be kept.
-    Verify: the README lead paragraph describes a grounded Django learning aid rather than an
-    error explainer.
+9. **README positioning rewrite**: after non-provisional retrieval-arms-eval results,
+   describing whatever retrieval behavior has shipped by then (the outcome of the
+   retrieval-default open question may change the positioning text). Not before. The
+   README documents shipped behavior; anything earlier is a promise that has to be kept.
+   Verify: the README lead paragraph describes a grounded Django learning aid rather than an
+   error explainer.
 
 ## Conditional or unscheduled
 
-- **cross-encoder-reranking** (conditional on retrieval-arms-eval, only if arm (f) wins
-  AND ordering limits results, meaning retrieval-arms-eval shows ranking misses outnumber
-  recall misses for arm (f)):
+- **cross-encoder-reranking** (conditional on non-provisional retrieval-arms-eval results,
+  only if arm (f) wins AND ordering limits results, meaning retrieval-arms-eval shows
+  ranking misses outnumber recall misses for arm (f)):
   rerank the merged keyword and vector candidates with a cross-encoder.
   Constraint: a local model behind an optional extra only, consistent with the existing
   rule that PyTorch is justified only by privacy. No hosted reranker API, since that sends
@@ -272,11 +283,11 @@ compared, and each run changes one variable relative to the previous baseline.
   Verify: a reranker module or setting exists under `explain_errors/rag/` on `main` (for
   example a CrossEncoder import).
 
-- **jedi-dependency-resolution** (conditional on retrieval-arms-eval, only if arm (d)
-  beats arm (c)): from the failing line, resolve referenced Python names to their
-  definitions in other project files (example: `post.title` in a view resolves to
-  `class Post` in `models.py`). Add those definitions to the prompt after the pinned frame
-  from pinned-frame-retrieval, and dedupe against vector results.
+- **jedi-dependency-resolution** (conditional on non-provisional retrieval-arms-eval
+  results, only if arm (d) beats arm (c)): from the failing line, resolve referenced
+  Python names to their definitions in other project files (example: `post.title` in a
+  view resolves to `class Post` in `models.py`). Add those definitions to the prompt after
+  the pinned frame from pinned-frame-retrieval, and dedupe against vector results.
   Jedi is used in-process as a library behind an optional extra, not through an LSP or MCP
   server. This is consistent with the Rejected section, which rules out an editor
   extension or MCP server as a second distribution artifact; an optional extra adds none.
@@ -491,6 +502,6 @@ Fold each into whichever branch already touches the relevant file.
   `build_index()` sends every indexed chunk to the embeddings provider.
   Positioning implication: the differentiator becomes grounding in the user's own code,
   with RAG as one mechanism. The README positioning text would change accordingly.
-  Decide only from retrieval-arms-eval results.
+  Decide only from non-provisional retrieval-arms-eval results.
 
 ---
