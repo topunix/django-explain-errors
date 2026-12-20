@@ -1,3 +1,4 @@
+import itertools
 import logging
 import os
 import re
@@ -171,56 +172,45 @@ def _render_code_block(segment):
     ), True
 
 
+_LIST_BLOCKS = {
+    "ul": (_UL_STRIP_RE, _UL_STYLE),
+    "ol": (_OL_STRIP_RE, _OL_STYLE),
+}
+
+
+def _line_type(line):
+    """Block a stripped line belongs to, or None for a blank separator."""
+    if not line:
+        return None
+    if _UL_RE.match(line):
+        return "ul"
+    if _OL_RE.match(line):
+        return "ol"
+    return "p"
+
+
+def _render_block(block_type, lines):
+    if block_type == "p":
+        content = "<br>".join(_render_inline(line) for line in lines)
+        return '<p dir="auto" style="{}">{}</p>'.format(_P_STYLE, content)
+    strip_re, style = _LIST_BLOCKS[block_type]
+    items = "".join(
+        '<li style="{}">{}</li>'.format(
+            _LI_STYLE, _render_inline(strip_re.sub("", line, count=1))
+        )
+        for line in lines
+    )
+    return '<{0} dir="auto" style="{1}">{2}</{0}>'.format(block_type, style, items)
+
+
 def _render_prose(escaped_text):
     """Render an already-escaped, non-code segment: paragraphs, lists, breaks."""
-    blocks = []
-    block_type = None
-    block_lines = []
-
-    def flush():
-        if not block_lines:
-            return
-        if block_type == "ul":
-            items = "".join(
-                '<li style="{}">{}</li>'.format(
-                    _LI_STYLE, _render_inline(_UL_STRIP_RE.sub("", line, count=1))
-                )
-                for line in block_lines
-            )
-            blocks.append('<ul dir="auto" style="{}">{}</ul>'.format(_UL_STYLE, items))
-        elif block_type == "ol":
-            items = "".join(
-                '<li style="{}">{}</li>'.format(
-                    _LI_STYLE, _render_inline(_OL_STRIP_RE.sub("", line, count=1))
-                )
-                for line in block_lines
-            )
-            blocks.append('<ol dir="auto" style="{}">{}</ol>'.format(_OL_STYLE, items))
-        else:
-            content = "<br>".join(_render_inline(line) for line in block_lines)
-            blocks.append('<p dir="auto" style="{}">{}</p>'.format(_P_STYLE, content))
-
-    for raw_line in escaped_text.split("\n"):
-        line = raw_line.strip()
-        if line == "":
-            flush()
-            block_type = None
-            block_lines = []
-            continue
-        if _UL_RE.match(line):
-            line_type = "ul"
-        elif _OL_RE.match(line):
-            line_type = "ol"
-        else:
-            line_type = "p"
-        if line_type != block_type:
-            flush()
-            block_type = line_type
-            block_lines = []
-        block_lines.append(line)
-    flush()
-
-    return "".join(blocks)
+    lines = (raw_line.strip() for raw_line in escaped_text.split("\n"))
+    return "".join(
+        _render_block(block_type, block_lines)
+        for block_type, block_lines in itertools.groupby(lines, key=_line_type)
+        if block_type is not None
+    )
 
 
 def _render_inline(escaped_line):

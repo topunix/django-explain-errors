@@ -193,6 +193,11 @@ def retrieve_chunks(exception, top_k=None):
     return deduped
 
 
+def chunk_header(chunk):
+    """The delimiter line that introduces `chunk` in the prompt."""
+    return f"--- {chunk['file_path']}:{chunk['start_line']}-{chunk['end_line']} ---"
+
+
 def format_chunks_for_prompt(chunks, max_chars):
     """Render retrieved chunks under a delimited "Relevant project source:"
     section, truncated to max_chars.
@@ -201,9 +206,7 @@ def format_chunks_for_prompt(chunks, max_chars):
         return ""
 
     parts = ["Relevant project source:"]
-    for chunk in chunks:
-        header = f"--- {chunk['file_path']}:{chunk['start_line']}-{chunk['end_line']} ---"
-        parts.append(f"{header}\n{chunk['chunk_text']}")
+    parts.extend(f"{chunk_header(chunk)}\n{chunk['chunk_text']}" for chunk in chunks)
 
     text = "\n\n".join(parts)
     if len(text) > max_chars:

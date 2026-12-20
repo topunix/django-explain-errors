@@ -15,6 +15,7 @@ from .throttle import SlidingWindowThrottle
 from .tracebacks import exception_dedup_key, format_traceback
 from .rag.retriever import (
     EmbeddingIndexMismatchError,
+    chunk_header,
     format_chunks_for_prompt,
     retrieve_chunks,
     warn_index_mismatch_once,
@@ -250,13 +251,11 @@ class ExplainErrorsMiddleware:
                 if rag_section:
                     prompt += f"\n\n{rag_section}"
                     if cited is not None:
-                        for chunk in chunks:
-                            header = (
-                                f"--- {chunk['file_path']}:"
-                                f"{chunk['start_line']}-{chunk['end_line']} ---"
-                            )
-                            if header in rag_section:
-                                cited.append((chunk["file_path"], chunk["start_line"]))
+                        cited.extend(
+                            (chunk["file_path"], chunk["start_line"])
+                            for chunk in chunks
+                            if chunk_header(chunk) in rag_section
+                        )
             except EmbeddingIndexMismatchError as exc:
                 warn_index_mismatch_once(exc)
             except Exception as exc:

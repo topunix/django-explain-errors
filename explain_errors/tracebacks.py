@@ -6,6 +6,7 @@ traceback.
 """
 import functools
 import hashlib
+import itertools
 import os
 import sysconfig
 import traceback
@@ -68,24 +69,20 @@ def format_traceback(exc: BaseException, max_chars: int) -> str:
 
     def render(kept):
         parts = [base_prefix]
-        i = 0
-        n = len(frame_summaries)
-        while i < n:
-            if i in kept:
-                parts.append(frame_texts[i])
-                i += 1
-                continue
-            start = i
-            while i < n and i not in kept:
-                i += 1
-            parts.append(_OMITTED_LINE.format(count=i - start))
+        runs = itertools.groupby(range(len(frame_texts)), key=kept.__contains__)
+        for is_kept, run in runs:
+            if is_kept:
+                parts.extend(frame_texts[i] for i in run)
+            else:
+                parts.append(_OMITTED_LINE.format(count=len(list(run))))
         parts.append(header_text)
         return "".join(parts)
 
     baseline = render(app_indices)
     if len(baseline) > max_chars:
-        # Application frames alone blow the budget; the tail-slice fallback
-        # at least guarantees the result stays under max_chars.
+        # Application frames alone blow the budget; fall back to a tail slice.
+        # The result is bounded by max_chars plus the truncation marker the
+        # fallback prepends.
         return _tail_slice_fallback(exc, max_chars)
 
     kept = set(app_indices)
