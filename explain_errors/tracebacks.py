@@ -84,8 +84,9 @@ def format_traceback(exc: BaseException, max_chars: int) -> str:
 
     baseline = render(app_indices)
     if len(baseline) > max_chars:
-        # Application frames alone blow the budget; the tail-slice fallback
-        # at least guarantees the result stays under max_chars.
+        # Application frames alone blow the budget; fall back to a tail slice.
+        # The result is bounded by max_chars plus the truncation marker the
+        # fallback prepends.
         return _tail_slice_fallback(exc, max_chars)
 
     kept = set(app_indices)
