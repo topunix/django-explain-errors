@@ -93,3 +93,18 @@ class BuildErrorIndexEmbeddingsNotSupportedTest(SimpleTestCase):
         with self.assertRaises(CommandError) as ctx:
             call_command("build_error_index", stdout=StringIO())
         self.assertIn("EXPLAIN_ERRORS_RAG_EMBED_API_KEY", str(ctx.exception))
+
+
+class BuildErrorIndexCountMismatchTest(SimpleTestCase):
+
+    @patch(COMMAND_BUILD_INDEX)
+    def test_count_mismatch_becomes_command_error(self, mock_build):
+        from explain_errors.rag.indexer import EmbeddingCountMismatchError
+
+        mock_build.side_effect = EmbeddingCountMismatchError(
+            "The embeddings provider returned 1 vectors for 2 texts."
+        )
+        with self.assertRaises(CommandError) as ctx:
+            call_command("build_error_index", stdout=StringIO())
+        self.assertIn("1 vectors for 2 texts", str(ctx.exception))
+        self.assertTrue(str(ctx.exception).endswith("Index not built."))

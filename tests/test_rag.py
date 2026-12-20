@@ -18,6 +18,7 @@ from explain_errors.rag.indexer import (
     build_index,
     chunk_by_lines,
     chunk_python_text,
+    EmbeddingCountMismatchError,
     discover_files,
     get_exclude_dirs,
 )
@@ -216,6 +217,38 @@ class IndexerBuildTest(SimpleTestCase):
                 name for name in os.listdir(tmp) if name.startswith("index.db.tmp-")
             ]
             self.assertEqual(leftovers, [])
+
+    def test_embedding_count_mismatch_raises_and_leaves_no_files(self):
+        def _short_create(model, input):
+            return MagicMock(
+                data=[MagicMock(embedding=[0.1, 0.2, 0.3]) for _ in input][:-1]
+            )
+
+        client = MagicMock()
+        client.embeddings.create.side_effect = _short_create
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with open(os.path.join(tmp, "app.py"), "w") as f:
+                f.write(SAMPLE_MODULE)
+            index_path = os.path.join(tmp, "index.db")
+
+            with override_settings(
+                EXPLAIN_ERRORS_RAG_INCLUDE=[tmp],
+                EXPLAIN_ERRORS_RAG_INDEX_PATH=index_path,
+            ):
+                with patch(
+                    "explain_errors.rag.indexer.get_embeddings_client",
+                    return_value=client,
+                ):
+                    with self.assertRaisesRegex(
+                        EmbeddingCountMismatchError, r"1 vectors for 2 texts"
+                    ):
+                        build_index()
+
+            self.assertFalse(os.path.exists(index_path))
+            self.assertEqual(
+                sorted(os.listdir(tmp)), ["app.py"], "no index or temp file left"
+            )
 
     def test_build_index_redacts_secrets_in_stored_chunk_text(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -36,6 +36,11 @@ WINDOW_OVERLAP = 20
 EMBED_BATCH_SIZE = 100
 
 
+class EmbeddingCountMismatchError(Exception):
+    """The embeddings provider returned a different number of vectors than
+    the texts it was sent, so chunks cannot be paired with their vectors."""
+
+
 def get_include_dirs():
     include = getattr(settings, "EXPLAIN_ERRORS_RAG_INCLUDE", None)
     if include:
@@ -180,6 +185,11 @@ def build_index():
     if sanitized_texts:
         client = get_embeddings_client()
         embeddings = _embed_texts(client, embed_model, sanitized_texts)
+        if len(embeddings) != len(sanitized_texts):
+            raise EmbeddingCountMismatchError(
+                f"The embeddings provider returned {len(embeddings)} vectors "
+                f"for {len(sanitized_texts)} texts."
+            )
 
     tmp_path = f"{index_path}.tmp-{os.getpid()}"
     if os.path.exists(tmp_path):
