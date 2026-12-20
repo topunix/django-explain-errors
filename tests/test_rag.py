@@ -21,7 +21,12 @@ from explain_errors.rag.indexer import (
     discover_files,
     get_exclude_dirs,
 )
-from explain_errors.rag.retriever import extract_project_frames, retrieve_chunks
+from explain_errors.rag.retriever import (
+    chunk_header,
+    extract_project_frames,
+    format_chunks_for_prompt,
+    retrieve_chunks,
+)
 from explain_errors.rag.store import VectorStore
 from explain_errors.sanitize import sanitize_traceback as real_sanitize_traceback
 
@@ -292,6 +297,18 @@ class RetrieverFrameExtractionTest(SimpleTestCase):
 
     def test_extract_project_frames_empty_without_traceback(self):
         self.assertEqual(extract_project_frames(ValueError("no traceback")), [])
+
+
+class FormatChunksForPromptTest(SimpleTestCase):
+    def test_output_contains_chunk_header_for_each_chunk(self):
+        chunks = [
+            {"file_path": "app/a.py", "start_line": 1, "end_line": 10, "chunk_text": "alpha"},
+            {"file_path": "app/b.py", "start_line": 5, "end_line": 20, "chunk_text": "beta"},
+        ]
+        text = format_chunks_for_prompt(chunks, 10**6)
+        for chunk in chunks:
+            self.assertIn(chunk_header(chunk), text)
+        self.assertIn("--- app/a.py:1-10 ---\nalpha", text)
 
 
 class RetrieverTopKTest(SimpleTestCase):
