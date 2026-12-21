@@ -6,6 +6,7 @@ plumbing tests: no real API calls anywhere in this file.
 import glob
 import hashlib
 import json
+import logging
 import os
 import subprocess
 import sys
@@ -19,18 +20,25 @@ from unittest.mock import patch
 
 from evals.fixtures import FIXTURES_BY_NAME
 from evals.run import (
+    JudgeSegment,
+    _RetrievalCaptureHandler,
     _capture_call,
     _extract_setting,
     _settings_source,
     build_judge_sources,
+    comparison_overlap,
     estimate_cost_usd,
     is_generation_failure,
     judge_all,
     parse_generation_error,
+    print_summary,
     run_fixture,
+    spans_intersect,
+    tag_overlap,
     tally_generation,
     tally_judgments,
     tally_latency,
+    tally_overlap_split,
     tally_retries,
     tally_usage,
 )
@@ -325,6 +333,35 @@ class BuildJudgeSourceTest(unittest.TestCase):
             self.assertFalse(
                 any("settings.py" in label for label in self._labels(name)), name
             )
+
+
+    def test_segments_match_sources_and_spans_point_at_content(self):
+        for name, entries in self.results.items():
+            for entry in entries:
+                self.assertEqual(entry["segment_label"], entry["label"])
+                self.assertEqual(entry["segment_content"], entry["content"])
+                self.assertTrue(entry["spans"], (name, entry["label"]))
+        for name in ("none_attribute", "str_recursion", "unexpected_kwarg"):
+            for entry in self.results[name]:
+                if "views.py" in entry["label"] or "models.py" in entry["label"] \
+                        or "urls.py" in entry["label"]:
+                    first_content_line = entry["content"].splitlines()[0].strip()
+                    # The matched line may carry trailing text (a comma after a
+                    # urls.py call) that the AST segment excludes.
+                    self.assertTrue(
+                        entry["span_first_lines"][0].strip().startswith(first_content_line),
+                        (entry["label"], first_content_line),
+                    )
+
+    def test_template_span_covers_the_whole_file(self):
+        entry = next(
+            e for e in self.results["url_name_typo"]
+            if e["label"] == "blog/related_posts.html"
+        )
+        (path, start, end), = entry["spans"]
+        self.assertEqual(start, 1)
+        with open(path) as f:
+            self.assertEqual(end, len(f.read().splitlines()))
 
 
 class ExtractSettingTest(unittest.TestCase):
@@ -986,3 +1023,264 @@ class EvalHarnessEndToEndTest(unittest.TestCase):
             )
             self.assertTrue(judgment["a"]["no_fabrication"])
             self.assertFalse(judgment["b"]["no_fabrication"])
+
+
+class RetrievalCaptureHandlerTest(unittest.TestCase):
+    def _record(self, **extra):
+        record = logging.LogRecord("explain_errors.x", logging.DEBUG, "f", 1, "m", (), None)
+        for key, value in extra.items():
+            setattr(record, key, value)
+        return record
+
+    def test_keeps_payload_and_ignores_other_records(self):
+        handler = _RetrievalCaptureHandler()
+        self.assertIsNone(handler.retrieval)
+        payload = {"top_k": 2, "candidates": []}
+        handler.emit(self._record(explain_errors_retrieval=payload))
+        handler.emit(self._record())
+        self.assertIs(handler.retrieval, payload)
+
+    def test_capture_call_stores_retrieval_and_removes_handler(self):
+        payload = {"top_k": 1, "candidates": [{"file_path": "a.py"}]}
+        logger = logging.getLogger("explain_errors")
+        before = list(logger.handlers)
+
+        def fn():
+            logging.getLogger("explain_errors.rag.retriever").debug(
+                "x", extra={"explain_errors_retrieval": payload}
+            )
+            return "ok"
+
+        result, captured = _capture_call(fn)
+        self.assertEqual(result, "ok")
+        self.assertEqual(captured["retrieval"], payload)
+        self.assertEqual(logger.handlers, before)
+
+    def test_capture_call_retrieval_none_without_record(self):
+        _result, captured = _capture_call(lambda: None)
+        self.assertIsNone(captured["retrieval"])
+
+
+class RunFixtureRetrievalTest(unittest.TestCase):
+    def _run(self, rag_enabled):
+        fixture = FIXTURES_BY_NAME["none_attribute"]
+        payload = {"top_k": 4, "candidates": []}
+        captured = {
+            "exc_type": AttributeError,
+            "exception": None,
+            "traceback": "tb",
+            "prompt_tokens": None,
+            "completion_tokens": None,
+            "generation_error": None,
+            "retrieval": payload,
+        }
+        response = _FakeResponse(500, {"message": "text"})
+        with patch("evals.run._capture_call", return_value=(response, captured)):
+            call, _ = run_fixture(object(), fixture, rag_enabled, 0)
+        return call, payload
+
+    def test_rag_on_record_has_retrieval(self):
+        call, payload = self._run(True)
+        self.assertIs(call["retrieval"], payload)
+
+    def test_rag_off_record_has_no_retrieval_key(self):
+        call, _ = self._run(False)
+        self.assertNotIn("retrieval", call)
+
+
+class SpansIntersectTest(unittest.TestCase):
+    def test_intersecting_range_same_file(self):
+        self.assertTrue(spans_intersect(("/p/a.py", 1, 10), ("/p/a.py", 5, 20)))
+
+    def test_shared_boundary_line_counts(self):
+        self.assertTrue(spans_intersect(("/p/a.py", 1, 10), ("/p/a.py", 10, 20)))
+
+    def test_disjoint_range_same_file(self):
+        self.assertFalse(spans_intersect(("/p/a.py", 1, 9), ("/p/a.py", 10, 20)))
+
+    def test_different_file_same_range(self):
+        self.assertFalse(spans_intersect(("/p/a.py", 1, 10), ("/p/b.py", 1, 10)))
+
+    def test_redundant_path_component_matches(self):
+        self.assertTrue(spans_intersect(("/p/./a.py", 1, 10), ("/p/a.py", 2, 3)))
+
+
+def _cand(path, start, end, returned=True):
+    return {
+        "file_path": path, "start_line": start, "end_line": end,
+        "rank": 1, "survived_cut": returned, "returned": returned,
+    }
+
+
+def _segments(*spans):
+    return [JudgeSegment("lbl", "body", tuple(spans))]
+
+
+class ComparisonOverlapTest(unittest.TestCase):
+    def test_overlap(self):
+        retrieval = {"top_k": 4, "candidates": [_cand("/p/a.py", 5, 15)]}
+        self.assertEqual(
+            comparison_overlap(retrieval, _segments(("/p/a.py", 10, 12))), "overlap"
+        )
+
+    def test_no_overlap(self):
+        retrieval = {"top_k": 4, "candidates": [_cand("/p/a.py", 20, 30)]}
+        self.assertEqual(
+            comparison_overlap(retrieval, _segments(("/p/a.py", 10, 12))), "no_overlap"
+        )
+
+    def test_unknown_inputs(self):
+        segs = _segments(("/p/a.py", 1, 2))
+        self.assertEqual(comparison_overlap(None, segs), "unknown")
+        self.assertEqual(comparison_overlap({"top_k": 1}, segs), "unknown")
+        self.assertEqual(comparison_overlap({"candidates": []}, None), "unknown")
+
+    def test_not_returned_candidate_does_not_count(self):
+        retrieval = {
+            "top_k": 4,
+            "candidates": [_cand("/p/a.py", 5, 15, returned=False)],
+        }
+        self.assertEqual(
+            comparison_overlap(retrieval, _segments(("/p/a.py", 10, 12))), "no_overlap"
+        )
+
+
+class TagOverlapTest(unittest.TestCase):
+    def _call(self, fixture, run_index, retrieval=..., rag_enabled=True):
+        call = {"fixture": fixture, "run_index": run_index, "rag_enabled": rag_enabled}
+        if retrieval is not ...:
+            call["retrieval"] = retrieval
+        return call
+
+    def test_tags_by_fixture_and_run_index(self):
+        hit = {"top_k": 1, "candidates": [_cand("/p/a.py", 1, 5)]}
+        miss = {"top_k": 1, "candidates": [_cand("/p/z.py", 1, 5)]}
+        calls = [
+            self._call("f", 0, hit), self._call("f", 1, miss),
+            self._call("f", 0, miss, rag_enabled=False),
+        ]
+        judgments = [{"fixture": "f", "run_index": 0}, {"fixture": "f", "run_index": 1}]
+        tag_overlap(judgments, calls, {"f": _segments(("/p/a.py", 1, 2))})
+        self.assertEqual([j["overlap"] for j in judgments], ["overlap", "no_overlap"])
+
+    def test_old_format_and_missing_segments_are_unknown(self):
+        judgments = [
+            {"fixture": "f", "run_index": 0},
+            {"fixture": "g", "run_index": 0},
+            {"fixture": "h", "run_index": 0},
+        ]
+        calls = [
+            self._call("f", 0),  # no "retrieval" key
+            self._call("g", 0, {"top_k": 1, "candidates": []}),  # no segments for g
+        ]
+        tag_overlap(judgments, calls, {"f": _segments(("/p/a.py", 1, 2))})
+        self.assertEqual([j["overlap"] for j in judgments], ["unknown"] * 3)
+
+
+def _scored(group, overlap, winner, rag_on_is_a, on_yes=(), off_yes=()):
+    from evals.judge import QUESTION_KEYS
+
+    def answers(yes):
+        result = {key: key in yes for key in QUESTION_KEYS}
+        result["claims"] = []
+        return result
+    on, off = answers(on_yes), answers(off_yes)
+    j = {
+        "group": group, "winner_side": winner, "rag_on_is_a": rag_on_is_a,
+        "judge_failure": False,
+        "a": on if rag_on_is_a else off, "b": off if rag_on_is_a else on,
+    }
+    if overlap is not None:
+        j["overlap"] = overlap
+    return j
+
+
+class TallyOverlapSplitTest(unittest.TestCase):
+    def test_empty_input_gives_zeroed_cells(self):
+        split = tally_overlap_split([])
+        self.assertEqual(split["unknown"], 0)
+        for group in ("A", "B"):
+            for value in ("overlap", "no_overlap"):
+                cell = split["by_group"][group][value]
+                self.assertEqual(cell["comparisons"], 0)
+                self.assertEqual(cell["wins"], {"rag_on": 0, "rag_off": 0, "tie": 0})
+                self.assertEqual(cell["no_fabrication"], {"rag_on": 0, "rag_off": 0})
+                self.assertEqual(cell["points_to_fix_location"], {"rag_on": 0, "rag_off": 0})
+
+    def test_counts_map_through_rag_on_is_a(self):
+        both = ("no_fabrication", "points_to_fix_location")
+        split = tally_overlap_split([
+            _scored("A", "overlap", "rag_on", True, on_yes=both),
+            _scored("A", "overlap", "rag_off", False, on_yes=("no_fabrication",), off_yes=both),
+            _scored("B", "no_overlap", "tie", False, off_yes=("points_to_fix_location",)),
+        ])
+        cell = split["by_group"]["A"]["overlap"]
+        self.assertEqual(cell["comparisons"], 2)
+        self.assertEqual(cell["wins"], {"rag_on": 1, "rag_off": 1, "tie": 0})
+        self.assertEqual(cell["no_fabrication"], {"rag_on": 2, "rag_off": 1})
+        self.assertEqual(cell["points_to_fix_location"], {"rag_on": 1, "rag_off": 1})
+        other = split["by_group"]["B"]["no_overlap"]
+        self.assertEqual(other["comparisons"], 1)
+        self.assertEqual(other["wins"]["tie"], 1)
+        self.assertEqual(other["points_to_fix_location"], {"rag_on": 0, "rag_off": 1})
+        self.assertEqual(split["by_group"]["B"]["overlap"]["comparisons"], 0)
+        self.assertIsInstance(cell["comparisons"], int)
+
+    def test_skips_failures_and_counts_unknown_separately(self):
+        skipped = {"group": "A", "judgment_skipped": True, "overlap": "overlap"}
+        failed = {"group": "A", "judge_failure": True, "overlap": "overlap"}
+        split = tally_overlap_split([
+            skipped, failed,
+            _scored("A", None, "rag_on", True),
+            _scored("A", "unknown", "rag_on", True),
+            _scored("B", "overlap", "rag_on", True),
+        ])
+        self.assertEqual(split["unknown"], 2)
+        self.assertEqual(split["by_group"]["A"]["overlap"]["comparisons"], 0)
+        self.assertEqual(split["by_group"]["B"]["overlap"]["comparisons"], 1)
+
+
+class OverlapSplitReportingTest(unittest.TestCase):
+    def _print(self, judgments, calls=()):
+        import io
+        from contextlib import redirect_stdout
+        buf = io.StringIO()
+        fixtures = [FIXTURES_BY_NAME["none_attribute"]]
+        with redirect_stdout(buf):
+            print_summary(fixtures, list(calls), judgments, "gen", "judge")
+        return buf.getvalue()
+
+    def test_complete_run_prints_provisional_split_with_raw_counts(self):
+        out = self._print([_scored("A", "overlap", "rag_on", True, on_yes=("no_fabrication",))])
+        self.assertIn("PROVISIONAL", out)
+        self.assertIn("not yet calibrated", out)
+        self.assertIn("Group A overlap: comparisons=1", out)
+        self.assertIn("no_fabrication yes rag_on=1 rag_off=0", out)
+        self.assertIn("unknown overlap", out)
+        self.assertNotIn("%", out)
+
+    def test_incomplete_run_does_not_print_split(self):
+        failed = [{"group": "A", "judge_failure": True, "error": "bad"}]
+        self.assertNotIn("PROVISIONAL", self._print(failed))
+
+    def test_old_format_results_load_as_unknown(self):
+        results = {
+            "calls": [
+                {"fixture": "none_attribute", "run_index": 0, "rag_enabled": True, "group": "A",
+                 "latency_seconds": 1.0, "prompt_tokens": None, "completion_tokens": None,
+                 "explanation": "x"},
+                {"fixture": "none_attribute", "run_index": 0, "rag_enabled": False, "group": "A",
+                 "latency_seconds": 1.0, "prompt_tokens": None, "completion_tokens": None,
+                 "explanation": "x"},
+            ],
+            "judgments": [_scored("A", None, "rag_on", True)],
+            "judge_sources": {"none_attribute": {"sha256": "x", "text": "t"}},
+        }
+        tag_overlap(results["judgments"], results["calls"], {})
+        self.assertEqual(results["judgments"][0]["overlap"], "unknown")
+        split = tally_overlap_split(results["judgments"])
+        self.assertEqual(split["unknown"], 1)
+        out = self._print(results["judgments"], results["calls"])
+        self.assertIn("unknown overlap (excluded from the cells above): 1", out)
+        # print_summary also copes with judgments that never had the key.
+        self._print([_scored("B", None, "tie", False)])
