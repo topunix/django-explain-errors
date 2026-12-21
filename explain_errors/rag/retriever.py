@@ -16,6 +16,10 @@ logger = logging.getLogger(__name__)
 
 CONTEXT_LINES = 5
 
+# Rows fetched from the store per retrieval. The TOP_K cut is applied here, so
+# the extra rows exist only to be reported in the DEBUG candidates record.
+CANDIDATE_POOL_SIZE = 20
+
 
 class EmbeddingIndexMismatchError(Exception):
     """The index was built with a different embedding configuration than the
@@ -180,8 +184,9 @@ def retrieve_chunks(exception, top_k=None):
         _check_index_meta(
             index_path, meta, embed_backend, embed_model, len(query_embedding)
         )
-        results = store.query(query_embedding, k)
+        pool = store.query(query_embedding, max(k, CANDIDATE_POOL_SIZE))
 
+    results = pool[:k]
     deduped = []
     seen_files = set()
     for result in results:
@@ -189,6 +194,28 @@ def retrieve_chunks(exception, top_k=None):
             continue
         seen_files.add(result["file_path"])
         deduped.append(result)
+
+    if logger.isEnabledFor(logging.DEBUG):
+        returned_ids = {id(row) for row in deduped}
+        candidates = [
+            {
+                "file_path": row["file_path"],
+                "start_line": row["start_line"],
+                "end_line": row["end_line"],
+                "rank": rank,
+                "survived_cut": rank <= k,
+                "returned": id(row) in returned_ids,
+            }
+            for rank, row in enumerate(pool, start=1)
+        ]
+        logger.debug(
+            "explain_errors: retrieval candidates top_k=%s candidates=%s",
+            k,
+            len(candidates),
+            extra={
+                "explain_errors_retrieval": {"top_k": k, "candidates": candidates}
+            },
+        )
 
     return deduped
 

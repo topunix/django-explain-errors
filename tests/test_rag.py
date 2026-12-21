@@ -1,4 +1,5 @@
 import json
+import logging
 import os
 import sys
 import tempfile
@@ -23,6 +24,7 @@ from explain_errors.rag.indexer import (
     get_exclude_dirs,
 )
 from explain_errors.rag.retriever import (
+    CANDIDATE_POOL_SIZE,
     chunk_header,
     extract_project_frames,
     format_chunks_for_prompt,
@@ -375,6 +377,158 @@ class RetrieverTopKTest(SimpleTestCase):
 
     def test_retrieve_chunks_returns_empty_when_disabled(self):
         self.assertEqual(retrieve_chunks(ValueError("boom")), [])
+
+
+class RetrieverCandidatesRecordTest(SimpleTestCase):
+    """The per-retrieval DEBUG record of every pool candidate (metadata only)."""
+
+    ROWS = [
+        ("a.py", 1, 5, "SECRET-TEXT-a1", [1.0, 0.0, 0.0]),
+        ("a.py", 10, 15, "SECRET-TEXT-a2", [0.9, 0.1, 0.0]),
+        ("b.py", 1, 5, "SECRET-TEXT-b1", [0.5, 0.5, 0.0]),
+        ("c.py", 1, 5, "SECRET-TEXT-c1", [0.0, 1.0, 0.0]),
+        ("d.py", 1, 5, "SECRET-TEXT-d1", [-1.0, 0.0, 0.0]),
+    ]
+
+    def _retrieve(self, top_k, store_spy=None):
+        """Run retrieve_chunks against a temp index, capturing DEBUG logs."""
+        with tempfile.TemporaryDirectory() as tmp:
+            index_path = os.path.join(tmp, "index.db")
+            with VectorStore(index_path) as store:
+                store.create(3)
+                store.add(self.ROWS)
+            with override_settings(
+                EXPLAIN_ERRORS_RAG_ENABLED=True,
+                EXPLAIN_ERRORS_RAG_INDEX_PATH=index_path,
+            ), patch(
+                "explain_errors.rag.retriever.get_embeddings_client",
+                return_value=_mock_embed_client([1.0, 0.0, 0.0]),
+            ), self.assertLogs("explain_errors", "DEBUG") as logs:
+                if store_spy is None:
+                    chunks = retrieve_chunks(ValueError("boom"), top_k=top_k)
+                else:
+                    with patch.object(VectorStore, "query", autospec=True,
+                                      side_effect=store_spy):
+                        chunks = retrieve_chunks(ValueError("boom"), top_k=top_k)
+        return chunks, logs
+
+    @requires_sqlite_vec
+    def test_one_debug_record_with_candidates(self):
+        chunks, logs = self._retrieve(3)
+        records = [
+            r for r in logs.records if hasattr(r, "explain_errors_retrieval")
+        ]
+        self.assertEqual(len(records), 1)
+        record = records[0]
+        self.assertEqual(record.name, "explain_errors.rag.retriever")
+        self.assertEqual(record.levelno, logging.DEBUG)
+        payload = record.explain_errors_retrieval
+        self.assertEqual(payload["top_k"], 3)
+        self.assertEqual(len(payload["candidates"]), len(self.ROWS))
+        self.assertEqual(
+            record.getMessage(),
+            "explain_errors: retrieval candidates top_k=3 candidates=5",
+        )
+        for candidate in payload["candidates"]:
+            self.assertEqual(
+                set(candidate),
+                {"file_path", "start_line", "end_line", "rank",
+                 "survived_cut", "returned"},
+            )
+        self.assertEqual([c["rank"] for c in payload["candidates"]], [1, 2, 3, 4, 5])
+        self.assertEqual(
+            [c["file_path"] for c in payload["candidates"]],
+            ["a.py", "a.py", "b.py", "c.py", "d.py"],
+        )
+
+    @requires_sqlite_vec
+    def test_survived_cut_and_returned_flags(self):
+        _chunks, logs = self._retrieve(3)
+        candidates = logs.records[-1].explain_errors_retrieval["candidates"]
+        self.assertEqual(
+            [c["survived_cut"] for c in candidates],
+            [True, True, True, False, False],
+        )
+        # rank 2 is a same-file duplicate inside top_k; ranks 4-5 are past it.
+        self.assertEqual(
+            [c["returned"] for c in candidates],
+            [True, False, True, False, False],
+        )
+
+    @requires_sqlite_vec
+    def test_record_carries_no_chunk_text(self):
+        _chunks, logs = self._retrieve(3)
+        for record in logs.records:
+            self.assertNotIn("SECRET-TEXT", record.getMessage())
+        payload = logs.records[-1].explain_errors_retrieval
+        self.assertNotIn("SECRET-TEXT", repr(payload))
+        self.assertNotIn("distance", repr(payload))
+
+    @requires_sqlite_vec
+    def test_returned_chunks_are_dedup_of_first_top_k(self):
+        chunks, _logs = self._retrieve(3)
+        self.assertEqual([c["file_path"] for c in chunks], ["a.py", "b.py"])
+        self.assertEqual(chunks[0]["chunk_text"], "SECRET-TEXT-a1")
+        chunks, _logs = self._retrieve(1)
+        self.assertEqual([c["file_path"] for c in chunks], ["a.py"])
+
+    @requires_sqlite_vec
+    def test_store_queried_with_pool_size(self):
+        calls = []
+        real_query = VectorStore.query
+
+        def spy(store, embedding, top_k):
+            calls.append(top_k)
+            return real_query(store, embedding, top_k)
+
+        self._retrieve(3, store_spy=spy)
+        self.assertEqual(calls, [max(3, CANDIDATE_POOL_SIZE)])
+        calls.clear()
+        self._retrieve(CANDIDATE_POOL_SIZE + 5, store_spy=spy)
+        self.assertEqual(calls, [CANDIDATE_POOL_SIZE + 5])
+
+    @requires_sqlite_vec
+    def test_default_level_emits_no_record_and_no_warning(self):
+        logger = logging.getLogger("explain_errors")
+        previous = logger.level
+        logger.setLevel(logging.INFO)
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                index_path = os.path.join(tmp, "index.db")
+                with VectorStore(index_path) as store:
+                    store.create(3)
+                    store.add(self.ROWS)
+                with override_settings(
+                    EXPLAIN_ERRORS_RAG_ENABLED=True,
+                    EXPLAIN_ERRORS_RAG_INDEX_PATH=index_path,
+                ), patch(
+                    "explain_errors.rag.retriever.get_embeddings_client",
+                    return_value=_mock_embed_client([1.0, 0.0, 0.0]),
+                ), self.assertLogs("explain_errors", "INFO") as logs:
+                    logging.getLogger("explain_errors").info("sentinel")
+                    chunks = retrieve_chunks(ValueError("boom"), top_k=3)
+        finally:
+            logger.setLevel(previous)
+        self.assertEqual(len(chunks), 2)
+        self.assertEqual([r.getMessage() for r in logs.records], ["sentinel"])
+
+    def test_no_record_when_disabled(self):
+        with self.assertLogs("explain_errors", "DEBUG") as logs:
+            logging.getLogger("explain_errors").debug("sentinel")
+            retrieve_chunks(ValueError("boom"))
+        self.assertEqual([r.getMessage() for r in logs.records], ["sentinel"])
+
+    def test_no_candidates_record_when_index_missing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with override_settings(
+                EXPLAIN_ERRORS_RAG_ENABLED=True,
+                EXPLAIN_ERRORS_RAG_INDEX_PATH=os.path.join(tmp, "missing.db"),
+            ), self.assertLogs("explain_errors", "DEBUG") as logs:
+                self.assertEqual(retrieve_chunks(ValueError("boom")), [])
+        self.assertFalse(
+            [r for r in logs.records if hasattr(r, "explain_errors_retrieval")]
+        )
+        self.assertEqual([r.levelno for r in logs.records], [logging.WARNING])
 
 
 class RetrieverQuerySanitizationTest(SimpleTestCase):
