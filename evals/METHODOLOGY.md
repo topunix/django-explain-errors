@@ -44,7 +44,7 @@ check its source-grounded details against, to measurably fabricating
 less, as the Results table in README.md shows.
 
 **A source-extraction bug affecting `str_recursion`, now fixed.**
-`_extract_function_source` used to pick a function's source by name alone
+`_extract_function_source` (since replaced by `_function_source_and_lines`) used to pick a function's source by name alone
 (the first `def <name>` it found walking the module, full stop). For
 `str_recursion`, whose `RecursionError` alternates between
 `Comment.__str__` and `Comment.summary` on every frame, which one lands
@@ -54,7 +54,7 @@ rendering depth), not on anything about the fixture itself. Whenever it
 resolved to `__str__`, the name-only lookup returned `Author.__str__`
 (the first `__str__` in `models.py`, textually, and an unrelated one-line
 method) instead of `Comment.__str__`, which is where the actual
-recursion lives. `_extract_function_source` now also takes the frame's
+recursion lives. `_function_source_and_lines` now also takes the frame's
 line number and matches the definition whose body contains it, so it
 returns the method that actually ran regardless of which side of the
 recursion the traceback happened to end on. Any past run where this fired
@@ -74,7 +74,7 @@ class fixed which method came back, but not how much of the cycle. When
 the frame resolves to `Comment.__str__`, the extracted source used to
 stop at `return self.summary`. The judge was asked to verify claims
 about a recursion loop while looking at only one side of it.
-`_extract_function_source` now also pulls in, one level deep, any other
+`_function_source_and_lines` now also pulls in, one level deep, any other
 method on the same class that the matched method's body reaches through
 an explicit `self.<name>` attribute access, so a `__str__`-anchored
 extraction now includes `summary` too. This is not fully symmetric:
