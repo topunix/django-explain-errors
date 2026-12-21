@@ -268,6 +268,12 @@ Below the win counts:
   (generator or judge) with no entry in that table prints its token counts
   with "no pricing entry for this model" instead of a dollar figure.
 
+- **Split by overlap**: raw counts of wins and of `no_fabrication` and
+  `points_to_fix_location` yes answers per group, split by whether RAG-on's
+  returned chunks overlap the judge's source (see "Results split by
+  overlap"). Printed after the claim counts, labelled provisional, and only
+  on a complete run.
+
 The results JSON carries the same information for later comparison:
 `timing` (`generator_seconds`, `judge_seconds`, `judge_concurrency`),
 `judge_retries_total` (sum of per-judgment `retries`), and `seed` (the
@@ -296,6 +302,22 @@ before it existed lack it, and nothing in the harness requires it):
   is exactly the "Relevant project source" section passed to the judge for
   that fixture (the same text for both sides of every comparison). It lets a
   score change be checked against a change in the judge's evidence.
+
+### Retrieval and overlap fields
+
+All additive. Results files written before them lack the fields and load as
+overlap "unknown", without error.
+
+- Call `retrieval` (RAG-on calls only): `{"top_k": <int>, "candidates":
+  [...]}`, or `null` when the retriever logged nothing for that call. One
+  candidate per row of the retriever's pool (20 rows, or `top_k` if larger),
+  in distance order, each with `file_path`, `start_line`, `end_line`, `rank`
+  (1-based, before the `top_k` cut), `survived_cut` and `returned` (survived
+  the cut and was not dropped by per-file dedup). No chunk text.
+- Judgment `overlap`: `"overlap"`, `"no_overlap"` or `"unknown"`.
+- `judge_sources[*].spans`: `[path, start_line, end_line]` for every segment
+  of that fixture's judge source.
+- Top-level `overlap_split`: the same raw counts the summary prints.
 
 ### Generation failures
 
@@ -374,9 +396,36 @@ on top of the generator call itself.
 
 Methodology history and fixed harness bugs: see METHODOLOGY.md.
 
+## Results split by overlap
+
+**Provisional until `judge-calibration-set` passes: the judge is not yet
+calibrated.**
+
+The judge checks claims against a fixed set of source segments: the failing
+function (plus same-class methods it reaches via `self.`), the `urls.py`
+route, any templates the fixture names, and, for settings fixtures, the one
+named setting. A comparison is tagged **overlap** when a chunk RAG-on
+actually returned (`returned` is true, so after the `top_k` cut and per-file
+dedup) shares a file with one of those segments and has an intersecting
+line range (inclusive, so a shared boundary line counts). Otherwise it is
+**no_overlap**. A comparison with no retrieval record, or from a results
+file written before this split existed, is **unknown** and is left out of
+every cell; the unknown count is printed separately.
+
+The tag is computed from the same segments the judge was shown (the
+segments carry file and line spans; the judge text is unchanged), by
+`tag_overlap` in `evals/run.py`. Counts are raw, not rates, because the
+cells are small (a group has 15 or fewer comparisons per run).
+
+How to read it: if RAG-on still wins `no_fabrication` on no-overlap
+comparisons, shared source is not what drives its advantage. If the
+advantage disappears there, the headline in this file has to be restated.
+
+Results: **Pending: no run with this split yet.**
+
 ## Limitations
 
-The judge is shown the failing function's own source
+See "Results split by overlap" for the measurement of this. The judge is shown the failing function's own source
 (`_build_judge_source` in `evals/run.py`), the same source RAG-on's
 retriever draws from. For a fixture whose fix location is a setting
 (for example `fixture_app/settings.py:INSTALLED_APPS`), the judge also sees

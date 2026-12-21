@@ -259,3 +259,19 @@ maintainer removes the entry after the numbers land.
   acceptance criterion 6).
 
 ## Deviations
+
+- `build_judge_sources` is not implemented on top of `build_judge_segments`.
+  Eleven existing tests in `tests/test_eval_run.py` patch
+  `evals.run._build_judge_source` to drive `build_judge_sources` and
+  `judge_all` without the fixture app; routing through `_judge_segments`
+  would break them, and they may not be changed. `build_judge_sources` keeps
+  its original implementation (it calls `_build_judge_source`, which now
+  wraps `_judge_segments`), so its signature and output are unchanged.
+  `main()` builds segments once and derives the texts from them, as specified.
+- Acceptance criterion 6 (judge text unchanged): identical. Script
+  `hash_sources.py` (scratchpad, not committed) loads the fixture app,
+  drives every fixture through `_capture_call` with `openai.OpenAI` mocked
+  and RAG disabled, then prints the sha256 of `build_judge_sources(...)[name]`
+  for all 15 fixtures. Run as `python -I hash_sources.py <tree-root>` from a
+  worktree of `origin/main` and from this branch; `diff` of the two outputs
+  is empty (identical).
