@@ -41,11 +41,6 @@ INDEX_PATH = FIXTURE_APP_DIR / ".eval_rag_index.db"
 JudgeSegment = namedtuple("JudgeSegment", ["label", "content", "spans"])
 
 
-def _extract_function_source(file_text, function_name, lineno):
-    result = _function_source_and_lines(file_text, function_name, lineno)
-    return None if result is None else result[0]
-
-
 def _function_source_and_lines(file_text, function_name, lineno):
     """Return (source, line_ranges) for the function or method named
     `function_name` whose body contains `lineno`, or None if there is no
@@ -111,11 +106,6 @@ def _function_source_and_lines(file_text, function_name, lineno):
                 line_ranges.append((method.lineno, method.end_lineno))
 
     return source, line_ranges
-
-
-def _extract_url_pattern(urls_text, view_name):
-    result = _url_pattern_and_lines(urls_text, view_name)
-    return None if result is None else result[0]
 
 
 def _url_pattern_and_lines(urls_text, view_name):
@@ -217,7 +207,7 @@ def _judge_segments(fixture, exception):
     """JudgeSegments (label, content, spans) behind evals.judge.format_source_section: the
     failing function's own source (plus, for a method, one level of any
     other same-class method it reaches via `self.<name>` --
-    see `_extract_function_source`), the urls.py pattern that routes to
+    see `_function_source_and_lines`), the urls.py pattern that routes to
     this fixture's view, any templates the fixture names via its
     `templates` field, and, when `expected_fix_location` is a settings.py
     file, that one named setting (extracted alone, never the whole file; see

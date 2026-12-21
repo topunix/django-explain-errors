@@ -64,16 +64,18 @@ group and by overlap. It does not run the harness and records no numbers.
      Spans per segment:
      - failing function: the matched function's `lineno` to `end_lineno` in its
        file, plus one span per same-class method appended by
-       `_extract_function_source`;
+       `_function_source_and_lines`;
      - urls.py route: the matched `path()`/`re_path()` call's `lineno` to
        `end_lineno` in `blog/urls.py`;
      - each named template: line 1 to the file's last line;
      - named setting (settings-located fixtures): the assignment's `lineno` to
        `end_lineno` in that settings file.
-     The existing text-returning helpers (`_extract_function_source`,
-     `_extract_url_pattern`, `_extract_setting`, `_settings_source`) keep their
-     signatures and return values; add span-returning variants or internal helpers
-     beside them. Labels and content must be byte-identical to today's.
+     The span-returning helpers `_function_source_and_lines` and
+     `_url_pattern_and_lines` replace the text-returning `_extract_function_source`
+     and `_extract_url_pattern`, which have no remaining callers and are removed.
+     `_extract_setting` and `_settings_source` keep their signatures and return
+     values (tests use them), beside `_setting_and_lines`. Labels and content
+     must be byte-identical to today's.
    - `build_judge_segments(fixtures, exceptions_by_fixture)` returns
      `{fixture_name: [JudgeSegment, ...]}`. `build_judge_sources` keeps its
      signature and output and is implemented on top of it. `main()` builds segments
@@ -275,3 +277,6 @@ maintainer removes the entry after the numbers land.
   for all 15 fixtures. Run as `python -I hash_sources.py <tree-root>` from a
   worktree of `origin/main` and from this branch; `diff` of the two outputs
   is empty (identical).
+- Follow-up after review: `_extract_function_source` and `_extract_url_pattern`
+  were removed once nothing in the repository called or imported them; the
+  Scope text above is updated to match.
