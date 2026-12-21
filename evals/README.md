@@ -394,6 +394,10 @@ judge isn't defaulting to an empty claims list on either side.
 Latency: p50 2.12s RAG-off, 2.22s RAG-on. RAG adds no meaningful overhead
 on top of the generator call itself.
 
+The table above is the `gpt-4o-mini` run (Evals #9). It predates the change of
+default generator to `gpt-6-luna`, and the overlap split below was measured on
+`gpt-6-luna`, so the two are not directly comparable.
+
 Methodology history and fixed harness bugs: see METHODOLOGY.md.
 
 ## Results split by overlap
@@ -421,7 +425,37 @@ How to read it: if RAG-on still wins `no_fabrication` on no-overlap
 comparisons, shared source is not what drives its advantage. If the
 advantage disappears there, the headline in this file has to be restated.
 
-Results: **Pending: no run with this split yet.**
+Results, from the 2026-12-21 Evals workflow run 50845607236 (results file
+`20261221T163329Z.json`, commit 424c180): generator `gpt-6-luna`, judge
+`anthropic/claude-sonnet-5`, `--runs 3`, seed 42. 45 of 45 comparisons were
+judged, with 0 generation failures, 0 judge failures, and 0 unknown overlap.
+Raw counts. The `no_fabrication` and `points_to_fix_location` columns are
+yes counts, RAG-on / RAG-off.
+
+| Group | Overlap | Comparisons | Wins RAG-on / RAG-off / tie | `no_fabrication` | `points_to_fix_location` |
+|---|---|---|---|---|---|
+| A | overlap | 26 | 18 / 5 / 3 | 23 / 20 | 22 / 14 |
+| A | no overlap | 4 | 2 / 2 / 0 | 2 / 2 | 4 / 2 |
+| B | overlap | 15 | 12 / 0 / 3 | 15 / 8 | 13 / 13 |
+| B | no overlap | 0 | 0 / 0 / 0 | 0 / 0 | 0 / 0 |
+
+Reading it, without going further than the counts allow:
+
+- 41 of 45 comparisons are overlap, so the no-overlap cell is too small to
+  answer the question this split was built for.
+- The 4 no-overlap comparisons come from two fixtures: three runs of
+  `missing_post_key` and one run of `non_unique_get`.
+- In those 4, RAG-on and RAG-off are level on wins (2 and 2) and on
+  `no_fabrication` (2 and 2). That is 4 comparisons and supports no
+  conclusion in either direction.
+- In Group B, RAG-on's advantage is in `no_fabrication` (15 vs 8) while
+  `points_to_fix_location` is level (13 vs 13), and every Group B comparison
+  is overlap. That is consistent with the overlap bias and does not establish
+  it.
+- Overlap is mostly fixed per fixture, so more runs of the current fixtures
+  will not fill the no-overlap cell. New fixtures are needed.
+
+This run is provisional for the reason at the top of this section.
 
 ## Limitations
 

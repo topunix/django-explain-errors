@@ -25,7 +25,7 @@ Sequencing below follows from that.
 
 ## Sequenced queue
 
-Sequencing: overlap-stratified-results, eval-fix-validity, and real-world-fixtures
+Sequencing: eval-fix-validity and real-world-fixtures
 come first, then retrieval-arms-eval, then judge-calibration-set. Results scored by the
 judge before that judge configuration passes calibration are provisional: report them
 as provisional in `evals/README.md`, and apply no decision rule and restate no headline
@@ -34,37 +34,7 @@ them. Then pinned-frame-retrieval as the product payoff of the arms eval, then s
 user-facing items, then docs links. Each run changes one variable relative to the
 previous baseline.
 
-1. **overlap-stratified-results** (harness work): measure the judge/retriever overlap bias
-   instead of only caveating it.
-   The judge checks claims against the failing function's source (`_build_judge_source` in
-   `evals/run.py`), which RAG-on often retrieves too, so part of RAG-on's `no_fabrication`
-   advantage may come from the judge and generator sharing material RAG-off never sees.
-   `evals/README.md` lists this as a limitation; this entry turns it into a measurement.
-   Gap: call records in the results file store the explanation, traceback, latency, and
-   tokens, but not which chunks RAG-on retrieved.
-   Shape:
-   - Record, for every RAG-on call, the retrieved chunks' file paths and line ranges in the
-     results file. Capture them through a logger record emitted by the retriever rather than
-     by patching another internal function, to avoid adding a second coupling like the
-     existing `sanitize_traceback` patch (see the loose end on that).
-   - Also record each candidate chunk's rank before the `TOP_K` cut, so retrieval-arms-eval can
-     report ranking misses (see cross-encoder-reranking).
-   - Mark a comparison as "overlap" when any retrieved chunk intersects any segment of the
-     judge's source section (the failing function, the `urls.py` route, named templates,
-     and any config settings added by judge-retrieved-context): same file and intersecting
-     line range. Otherwise "no overlap".
-   - Report `no_fabrication` and `points_to_fix_location` yes counts and win counts split by
-     group and by overlap. Report raw counts, not percentages: with 45 comparisons, some
-     cells will be too small for a rate to mean anything.
-   Reading the result: if RAG-on still wins on no-overlap comparisons, the overlap is not
-   what drives its advantage. If the advantage disappears there, say so in `evals/README.md`
-   and restate the headline result accordingly.
-   If this runs before judge-calibration-set, report the split as provisional.
-   Prerequisite for retrieval-arms-eval, which reports each arm split by overlap.
-   Credit: suggested by a reader of the eval write-up.
-   Verify: `evals/README.md` on `main` reports results split by overlap.
-
-2. **eval-fix-validity**: a second eval track that asks whether the suggested fix
+1. **eval-fix-validity**: a second eval track that asks whether the suggested fix
    works, not just whether the explanation reads better. For each fixture, the
    harness (not the package) turns the explanation's suggested fix into a patch,
    applies it to a temporary copy of `evals/fixture_app/`, re-hits the fixture URL,
@@ -92,7 +62,7 @@ previous baseline.
    once they exist.
    Verify: `evals/README.md` on `main` reports a verified-fix rate.
 
-3. **real-world-fixtures** (harness work, not started): add fixtures drawn from real
+2. **real-world-fixtures** (harness work, not started): add fixtures drawn from real
    projects, so results do not rest only on synthetic cases written for the harness.
    Source: public Django repos with a permissive license where a GitHub issue contains a
    traceback and a linked commit fixes it.
@@ -124,9 +94,11 @@ previous baseline.
    merge them into one headline number.
    Size: 10 to 15 fixtures to start. They are also usable as extra cases for
    retrieval-arms-eval.
+   Include fixtures where the retrieved chunks do not intersect the judge's source: the
+   2026-12-21 run had only 4 of 45 no-overlap comparisons, from two fixtures.
    Verify: `evals/README.md` on `main` reports a run on the real-world set.
 
-4. **retrieval-arms-eval** (harness work): compare retrieval combinations before building
+3. **retrieval-arms-eval** (harness work): compare retrieval combinations before building
    any of them. Arms:
    - (a) RAG as shipped, the baseline.
    - (b) ast only: pinned frame, no index.
@@ -144,13 +116,16 @@ previous baseline.
    - a template error that raises, such as an unknown filter or tag (`TemplateSyntaxError`);
    - an error in one method of a large class-based view;
    - an error in module-level code such as `urlpatterns`;
-   - a stale-index case where source is edited after `build_index()`.
+   - a stale-index case where source is edited after `build_index()`;
+   - fixtures where the retrieved chunks do not intersect the judge's source: the
+     2026-12-21 run had only 4 of 45 no-overlap comparisons, from two fixtures.
    Cases from real-world-fixtures are included when available.
    Give the judge the retrieved context for every arm, or correct source-derived details
    score as fabrication (ties to the existing judge limitation in `evals/README.md`; see
    PR #112 and the "Judge sources" section of `evals/README.md`).
    Record win rate, tokens, latency, and cost per arm in `evals/README.md`.
-   Report each arm's results split by overlap, per overlap-stratified-results.
+   Report each arm's results split by overlap, as in the "Results split by overlap" section
+   of `evals/README.md` (computed by `tag_overlap` in `evals/run.py`).
    Also report, for each arm and each fixture, where the `expected_fix_location` chunk landed:
    - retrieved within `TOP_K`;
    - ranking miss (in the merged candidates but ranked below `TOP_K`);
@@ -169,7 +144,7 @@ previous baseline.
    above.
    Verify: `evals/README.md` records a harness run comparing these arms.
 
-5. **judge-calibration-set** (harness work): measure how often the judge agrees with a
+4. **judge-calibration-set** (harness work): measure how often the judge agrees with a
    human, instead of assuming it.
    `evals/spotcheck.py` covers one failure direction only: claims marked "contradicted"
    that still name real source identifiers, on a filtered sample. It never checks claims
@@ -191,7 +166,7 @@ previous baseline.
    the agreement rates in `evals/README.md` next to the results they qualify.
    Verify: `evals/README.md` on `main` reports a judge-human agreement rate.
 
-6. **pinned-frame-retrieval**: the eval harness showed RAG-on can anchor on an adjacent
+5. **pinned-frame-retrieval**: the eval harness showed RAG-on can anchor on an adjacent
    retrieved chunk instead of the one that matters. missing_post_key redirected the fix
    to a retrieved template instead of the view.
    Root cause (code read, Oct 2026): retrieval is vector similarity only. The innermost
@@ -230,7 +205,7 @@ previous baseline.
    Verify: the retriever path on `main` runs the `ast` pinned-frame lookup by default, with
    no switch or flag gating it.
 
-7. **README restructure**: move the "Debug page injection" section up, next to
+6. **README restructure**: move the "Debug page injection" section up, next to
    Usage, and trim Usage step 2, which repeats it; reduce "Async Support" to
    one line in Features; group the Configuration table by purpose (provider,
    output, limits, redaction, language); shorten the tokenizer detail in
@@ -245,7 +220,7 @@ previous baseline.
    Verify: README.md has a Requirements line and the "Debug page injection"
    section appears before "Async Support".
 
-8. **django-docs-links**: cross-reference explanations to official Django documentation.
+7. **django-docs-links**: cross-reference explanations to official Django documentation.
    Ship the cheap version first: a static map of exception type plus context to a docs
    anchor. No index, no embeddings, no build step. A real docs link is verifiable in a way
    generated prose is not, which matters most for the learning audience and shrinks the
@@ -262,7 +237,7 @@ previous baseline.
    or retrieval signal.
    Verify: a docs-map module (for example `explain_errors/docs_links.py`) exists on `main`.
 
-9. **README positioning rewrite**: after non-provisional retrieval-arms-eval results,
+8. **README positioning rewrite**: after non-provisional retrieval-arms-eval results,
    describing whatever retrieval behavior has shipped by then (the outcome of the
    retrieval-default open question may change the positioning text). Not before. The
    README documents shipped behavior; anything earlier is a promise that has to be kept.
