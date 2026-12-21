@@ -47,11 +47,11 @@ def _extract_function_source(file_text, function_name, lineno):
 
 
 def _function_source_and_lines(file_text, function_name, lineno):
-    """Return (source, line_ranges) for the function, or None. `line_ranges`
-    is one 1-based inclusive (start, end) per piece of `source`: the matched
-    function, then each appended same-class method. Return the exact source text of the function or method named
+    """Return (source, line_ranges) for the function or method named
     `function_name` whose body contains `lineno`, or None if there is no
-    such function.
+    such function. `source` is its exact source text; `line_ranges` holds
+    one 1-based inclusive (start, end) per piece of `source`: the matched
+    function, then each appended same-class method.
 
     Matching by name alone picks whichever same-named definition appears
     first in the file -- wrong whenever more than one class defines a
@@ -119,9 +119,11 @@ def _extract_url_pattern(urls_text, view_name):
 
 
 def _url_pattern_and_lines(urls_text, view_name):
-    """Return (source, (start, end)) for the call, or None. Return the exact source text of the path()/re_path() call in
+    """Return (source, (start, end)) for the path()/re_path() call in
     `urls_text` that routes to `view_name` (matched as `views.view_name`,
     however the view module was imported), or None if it isn't there.
+    `source` is the call's exact source text; (start, end) is its 1-based
+    inclusive line range.
     """
     tree = ast.parse(urls_text)
     for node in ast.walk(tree):
@@ -141,8 +143,10 @@ def _extract_setting(settings_text, name):
 
 
 def _setting_and_lines(settings_text, name):
-    """Return (source, (start, end)) for the assignment, or None. Return the exact source text of the module-level assignment (plain or
-    annotated) to `name` in `settings_text`, or None if there isn't one.
+    """Return (source, (start, end)) for the module-level assignment (plain
+    or annotated) to `name` in `settings_text`, or None if there isn't one.
+    `source` is the assignment's exact source text; (start, end) is its
+    1-based inclusive line range.
     Only top-level statements count: an assignment of the same name nested
     in a function or class is ignored.
     """
