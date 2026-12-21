@@ -531,6 +531,117 @@ class RetrieverCandidatesRecordTest(SimpleTestCase):
         self.assertEqual([r.levelno for r in logs.records], [logging.WARNING])
 
 
+class RetrieverTopKSettingTest(SimpleTestCase):
+    """EXPLAIN_ERRORS_RAG_TOP_K is resolved to a non-negative int once, before
+    the query, so odd values behave predictably."""
+
+    # Six distinct files, so per-file dedup never hides the TOP_K cut.
+    ROWS = [
+        (f"f{i}.py", 1, 5, f"chunk {i}", [1.0, float(i), 0.0])
+        for i in range(6)
+    ]
+
+    def _retrieve(self, top_k_setting, capture_debug=False):
+        with tempfile.TemporaryDirectory() as tmp:
+            index_path = os.path.join(tmp, "index.db")
+            with VectorStore(index_path) as store:
+                store.create(3)
+                store.add(self.ROWS)
+            with override_settings(
+                EXPLAIN_ERRORS_RAG_ENABLED=True,
+                EXPLAIN_ERRORS_RAG_INDEX_PATH=index_path,
+                EXPLAIN_ERRORS_RAG_TOP_K=top_k_setting,
+            ), patch(
+                "explain_errors.rag.retriever.get_embeddings_client",
+                return_value=_mock_embed_client([1.0, 0.0, 0.0]),
+            ):
+                if not capture_debug:
+                    return retrieve_chunks(ValueError("boom")), None
+                with self.assertLogs("explain_errors", "DEBUG") as logs:
+                    chunks = retrieve_chunks(ValueError("boom"))
+                return chunks, logs
+
+    @requires_sqlite_vec
+    def test_string_top_k_is_coerced(self):
+        chunks, _ = self._retrieve("4")
+        self.assertEqual(len(chunks), 4)
+
+    @requires_sqlite_vec
+    def test_float_top_k_is_truncated(self):
+        chunks, _ = self._retrieve(2.5)
+        self.assertEqual(len(chunks), 2)
+
+    @requires_sqlite_vec
+    def test_zero_top_k_returns_no_chunks(self):
+        chunks, _ = self._retrieve(0)
+        self.assertEqual(chunks, [])
+
+    @requires_sqlite_vec
+    def test_negative_top_k_raises_value_error(self):
+        with self.assertRaises(ValueError) as ctx:
+            self._retrieve(-1)
+        self.assertIn("EXPLAIN_ERRORS_RAG_TOP_K", str(ctx.exception))
+
+    @requires_sqlite_vec
+    def test_candidates_record_reports_resolved_integer(self):
+        _, logs = self._retrieve("3", capture_debug=True)
+        records = [
+            r for r in logs.records if hasattr(r, "explain_errors_retrieval")
+        ]
+        self.assertEqual(len(records), 1)
+        top_k = records[0].explain_errors_retrieval["top_k"]
+        self.assertEqual(top_k, 3)
+        self.assertIs(type(top_k), int)
+
+
+@override_settings(DEBUG=True, OPENAI_API_KEY="test-key")
+class MiddlewareNegativeTopKTest(SimpleTestCase):
+    """A negative TOP_K fails retrieval, and the middleware falls back to the
+    traceback-only prompt."""
+
+    def setUp(self):
+        self.patcher, self.client = _mock_openai()
+        self.addCleanup(self.patcher.stop)
+
+    @requires_sqlite_vec
+    def test_negative_top_k_falls_back_to_traceback_only_prompt(self):
+        captured = {}
+
+        def spy_sanitize(tb):
+            result = real_sanitize_traceback(tb)
+            captured["tb"] = result
+            return result
+
+        with tempfile.TemporaryDirectory() as tmp:
+            index_path = os.path.join(tmp, "index.db")
+            with VectorStore(index_path) as store:
+                store.create(3)
+                store.add([("app.py", 1, 3, "UNIQUE_CHUNK_MARKER_123", [1.0, 0.0, 0.0])])
+
+            with override_settings(
+                EXPLAIN_ERRORS_RAG_ENABLED=True,
+                EXPLAIN_ERRORS_RAG_INDEX_PATH=index_path,
+                EXPLAIN_ERRORS_RAG_TOP_K=-1,
+            ), patch(
+                "explain_errors.rag.retriever.get_embeddings_client",
+                return_value=_mock_embed_client([1.0, 0.0, 0.0]),
+            ), patch(
+                "explain_errors.middleware.sanitize_traceback",
+                side_effect=spy_sanitize,
+            ), self.assertLogs("explain_errors", "WARNING"):
+                middleware = ExplainErrorsMiddleware(lambda r: None)
+                request = RequestFactory().get("/")
+                try:
+                    raise ValueError("boom")
+                except ValueError as exc:
+                    middleware.process_exception(request, exc)
+
+        prompt = self.client.chat.completions.create.call_args.kwargs["messages"][1]["content"]
+        expected = f"Explain the following Django error in simple terms:\n\n{captured['tb']}"
+        self.assertEqual(prompt, expected)
+        self.assertNotIn("UNIQUE_CHUNK_MARKER_123", prompt)
+
+
 class RetrieverQuerySanitizationTest(SimpleTestCase):
 
     @requires_sqlite_vec

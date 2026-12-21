@@ -144,6 +144,18 @@ def build_query_text(exception, frame):
     return f"{exc_type}: {exc_message}\n\n{source}"
 
 
+def _resolve_top_k(top_k):
+    """The number of chunks to return: `top_k`, or the
+    EXPLAIN_ERRORS_RAG_TOP_K setting when `top_k` is None. Raises ValueError
+    for a value that is not a non-negative integer."""
+    if top_k is None:
+        top_k = getattr(settings, "EXPLAIN_ERRORS_RAG_TOP_K", 4)
+    k = int(top_k)
+    if k < 0:
+        raise ValueError(f"EXPLAIN_ERRORS_RAG_TOP_K must be >= 0, got {top_k!r}")
+    return k
+
+
 def retrieve_chunks(exception, top_k=None):
     """Retrieve the top-k relevant source chunks for `exception`, deduplicated
     by file path. Returns [] if RAG is disabled or the index is missing.
@@ -171,7 +183,7 @@ def retrieve_chunks(exception, top_k=None):
 
     embed_backend = get_embed_backend()
     embed_model = get_embed_model()
-    k = top_k if top_k is not None else getattr(settings, "EXPLAIN_ERRORS_RAG_TOP_K", 4)
+    k = _resolve_top_k(top_k)
 
     with VectorStore(index_path) as store:
         meta = store.read_meta()
