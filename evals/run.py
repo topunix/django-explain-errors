@@ -20,7 +20,7 @@ import statistics
 import subprocess
 import sys
 import time
-from collections import Counter
+from collections import Counter, namedtuple
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import redirect_stdout
 from pathlib import Path
@@ -36,10 +36,17 @@ DB_PATH = FIXTURE_APP_DIR / "eval_fixture_app.sqlite3"
 INDEX_PATH = FIXTURE_APP_DIR / ".eval_rag_index.db"
 
 
-def _extract_function_source(file_text, function_name, lineno):
-    """Return the exact source text of the function or method named
+# One judge source segment: its label, its text, and where that text lives.
+# `spans` is a tuple of (absolute_path, start_line, end_line), 1-based inclusive.
+JudgeSegment = namedtuple("JudgeSegment", ["label", "content", "spans"])
+
+
+def _function_source_and_lines(file_text, function_name, lineno):
+    """Return (source, line_ranges) for the function or method named
     `function_name` whose body contains `lineno`, or None if there is no
-    such function.
+    such function. `source` is its exact source text; `line_ranges` holds
+    one 1-based inclusive (start, end) per piece of `source`: the matched
+    function, then each appended same-class method.
 
     Matching by name alone picks whichever same-named definition appears
     first in the file -- wrong whenever more than one class defines a
@@ -71,6 +78,7 @@ def _extract_function_source(file_text, function_name, lineno):
         return None
 
     source = ast.get_source_segment(file_text, target)
+    line_ranges = [(target.lineno, target.end_lineno)]
 
     enclosing_class = next(
         (
@@ -95,27 +103,40 @@ def _extract_function_source(file_text, function_name, lineno):
                 and method.name in self_referenced
             ):
                 source += "\n\n" + ast.get_source_segment(file_text, method)
+                line_ranges.append((method.lineno, method.end_lineno))
 
-    return source
+    return source, line_ranges
 
 
-def _extract_url_pattern(urls_text, view_name):
-    """Return the exact source text of the path()/re_path() call in
+def _url_pattern_and_lines(urls_text, view_name):
+    """Return (source, (start, end)) for the path()/re_path() call in
     `urls_text` that routes to `view_name` (matched as `views.view_name`,
     however the view module was imported), or None if it isn't there.
+    `source` is the call's exact source text; (start, end) is its 1-based
+    inclusive line range.
     """
     tree = ast.parse(urls_text)
     for node in ast.walk(tree):
         if isinstance(node, ast.Call):
             for arg in node.args:
                 if isinstance(arg, ast.Attribute) and arg.attr == view_name:
-                    return ast.get_source_segment(urls_text, node)
+                    return (
+                        ast.get_source_segment(urls_text, node),
+                        (node.lineno, node.end_lineno),
+                    )
     return None
 
 
 def _extract_setting(settings_text, name):
-    """Return the exact source text of the module-level assignment (plain or
-    annotated) to `name` in `settings_text`, or None if there isn't one.
+    result = _setting_and_lines(settings_text, name)
+    return None if result is None else result[0]
+
+
+def _setting_and_lines(settings_text, name):
+    """Return (source, (start, end)) for the module-level assignment (plain
+    or annotated) to `name` in `settings_text`, or None if there isn't one.
+    `source` is the assignment's exact source text; (start, end) is its
+    1-based inclusive line range.
     Only top-level statements count: an assignment of the same name nested
     in a function or class is ignored.
     """
@@ -128,12 +149,20 @@ def _extract_setting(settings_text, name):
         else:
             continue
         if any(isinstance(t, ast.Name) and t.id == name for t in targets):
-            return ast.get_source_segment(settings_text, node)
+            return (
+                ast.get_source_segment(settings_text, node),
+                (node.lineno, node.end_lineno),
+            )
     return None
 
 
 def _settings_source(fixture):
-    """The (label, content) pair for the one setting a fixture's
+    segment = _settings_segment(fixture)
+    return None if segment is None else (segment.label, segment.content)
+
+
+def _settings_segment(fixture):
+    """The JudgeSegment (label, content, spans) for the one setting a fixture's
     `expected_fix_location` names, or None when that location is not a
     `settings.py` file. Raises RuntimeError rather than ever falling back
     to the whole file.
@@ -155,21 +184,30 @@ def _settings_source(fixture):
             f"fixture {fixture.name!r}: settings file {settings_path} does not "
             "exist -- the judge source extractor is out of sync with the fixture app"
         )
-    content = _extract_setting(settings_path.read_text(), name)
-    if content is None:
+    found = _setting_and_lines(settings_path.read_text(), name)
+    if found is None:
         raise RuntimeError(
             f"fixture {fixture.name!r}: could not find setting {name!r} in "
             f"{settings_path} -- the judge source extractor is out of sync "
             "with the fixture app"
         )
-    return (f"{path} ({name})", content)
+    content, (start, end) = found
+    return JudgeSegment(
+        f"{path} ({name})", content, ((str(settings_path), start, end),)
+    )
 
 
 def _build_judge_source(fixture, exception):
-    """(label, content) pairs for evals.judge.format_source_section: the
+    """(label, content) pairs for the judge: `_judge_segments` without the
+    spans."""
+    return [(s.label, s.content) for s in _judge_segments(fixture, exception)]
+
+
+def _judge_segments(fixture, exception):
+    """JudgeSegments (label, content, spans) behind evals.judge.format_source_section: the
     failing function's own source (plus, for a method, one level of any
     other same-class method it reaches via `self.<name>` --
-    see `_extract_function_source`), the urls.py pattern that routes to
+    see `_function_source_and_lines`), the urls.py pattern that routes to
     this fixture's view, any templates the fixture names via its
     `templates` field, and, when `expected_fix_location` is a settings.py
     file, that one named setting (extracted alone, never the whole file; see
@@ -210,33 +248,53 @@ def _build_judge_source(fixture, exception):
         function_name = view_name
         function_lineno = match.func.__code__.co_firstlineno
 
-    function_source = _extract_function_source(
+    function_found = _function_source_and_lines(
         function_file.read_text(), function_name, function_lineno
     )
-    if function_source is None:
+    if function_found is None:
         raise RuntimeError(
             f"fixture {fixture.name!r}: could not find function {function_name!r} "
             f"in {function_file} -- the judge source extractor is out of sync "
             "with the fixture app"
         )
-    sources = [(f"blog/{function_file.name} ({function_name})", function_source)]
+    function_source, function_ranges = function_found
+    sources = [
+        JudgeSegment(
+            f"blog/{function_file.name} ({function_name})",
+            function_source,
+            tuple((str(function_file), start, end) for start, end in function_ranges),
+        )
+    ]
 
     urls_text = (BLOG_DIR / "urls.py").read_text()
-    url_pattern = _extract_url_pattern(urls_text, view_name)
-    if url_pattern is None:
+    url_found = _url_pattern_and_lines(urls_text, view_name)
+    if url_found is None:
         raise RuntimeError(
             f"fixture {fixture.name!r}: could not find a urls.py pattern "
             f"routing to {view_name!r}"
         )
-    sources.append((f"blog/urls.py ({view_name} route)", url_pattern))
+    url_pattern, (url_start, url_end) = url_found
+    sources.append(
+        JudgeSegment(
+            f"blog/urls.py ({view_name} route)",
+            url_pattern,
+            ((str(BLOG_DIR / "urls.py"), url_start, url_end),),
+        )
+    )
 
     for template_name in fixture.templates:
         template_path = BLOG_DIR / "templates" / template_name
-        sources.append((template_name, template_path.read_text()))
+        template_text = template_path.read_text()
+        last_line = max(len(template_text.splitlines()), 1)
+        sources.append(
+            JudgeSegment(
+                template_name, template_text, ((str(template_path), 1, last_line),)
+            )
+        )
 
-    setting_source = _settings_source(fixture)
-    if setting_source is not None:
-        sources.append(setting_source)
+    setting_segment = _settings_segment(fixture)
+    if setting_segment is not None:
+        sources.append(setting_segment)
 
     return sources
 
@@ -345,6 +403,22 @@ class _UsageCaptureHandler(logging.Handler):
             }
 
 
+class _RetrievalCaptureHandler(logging.Handler):
+    """Keeps the `explain_errors_retrieval` payload attached to the retriever's
+    DEBUG candidates record (retriever.py). `retrieval` is the payload of the
+    last such record, or None if none arrived.
+    """
+
+    def __init__(self):
+        super().__init__(level=logging.DEBUG)
+        self.retrieval = None
+
+    def emit(self, record):
+        payload = getattr(record, "explain_errors_retrieval", None)
+        if payload is not None:
+            self.retrieval = payload
+
+
 GENERATION_FAILURE_PREFIX = "Failed to get an explanation from the model API:"
 _GENERATION_FAILURE_RE = re.compile(
     "^" + re.escape(GENERATION_FAILURE_PREFIX) + r" ?(.*)$", re.MULTILINE
@@ -426,6 +500,7 @@ def _capture_call(fn):
         "prompt_tokens": None,
         "completion_tokens": None,
         "generation_error": None,
+        "retrieval": None,
     }
 
     def _spy(tb_text):
@@ -438,9 +513,11 @@ def _capture_call(fn):
 
     logger = logging.getLogger("explain_errors")
     handler = _UsageCaptureHandler()
+    retrieval_handler = _RetrievalCaptureHandler()
     previous_level = logger.level
     logger.setLevel(logging.DEBUG)
     logger.addHandler(handler)
+    logger.addHandler(retrieval_handler)
     # Swapping sys.stdout is process-wide, not per-thread: this relies on
     # generation calls running sequentially (run_all does; only the judge
     # phase is concurrent).
@@ -450,9 +527,12 @@ def _capture_call(fn):
             result = fn()
     finally:
         logger.removeHandler(handler)
+        logger.removeHandler(retrieval_handler)
         logger.setLevel(previous_level)
 
     captured["generation_error"] = parse_generation_error(tee.getvalue())
+
+    captured["retrieval"] = retrieval_handler.retrieval
 
     if handler.usage is not None:
         captured["prompt_tokens"] = handler.usage["prompt_tokens"]
@@ -516,6 +596,8 @@ def run_fixture(client, fixture, rag_enabled, run_index):
         "generation_failed": generation_failed,
         "generation_error": captured["generation_error"],
     }
+    if rag_enabled:
+        call_record["retrieval"] = captured["retrieval"]
     return call_record, captured["exception"]
 
 
@@ -548,6 +630,23 @@ def run_all(fixtures, runs):
 DEFAULT_JUDGE_CONCURRENCY = 8
 
 
+def build_judge_segments(fixtures, exceptions_by_fixture):
+    """{fixture_name: [JudgeSegment, ...]}, built once per fixture."""
+    return {
+        fixture.name: _judge_segments(fixture, exceptions_by_fixture.get(fixture.name))
+        for fixture in fixtures
+    }
+
+
+def _source_texts_from_segments(segments_by_fixture):
+    from evals.judge import format_source_section
+
+    return {
+        name: format_source_section([(s.label, s.content) for s in segments])
+        for name, segments in segments_by_fixture.items()
+    }
+
+
 def build_judge_sources(fixtures, exceptions_by_fixture):
     """{fixture_name: source_text}: the formatted judge source section,
     built once per fixture. The same text goes to the judge for both sides
@@ -561,6 +660,57 @@ def build_judge_sources(fixtures, exceptions_by_fixture):
         )
         for fixture in fixtures
     }
+
+
+def spans_intersect(a, b):
+    """True when two (path, start_line, end_line) spans name the same file
+    and their inclusive line ranges intersect."""
+    a_path, a_start, a_end = a
+    b_path, b_start, b_end = b
+    if os.path.normpath(os.path.realpath(a_path)) != os.path.normpath(
+        os.path.realpath(b_path)
+    ):
+        return False
+    return a_start <= b_end and b_start <= a_end
+
+
+def comparison_overlap(retrieval, segments):
+    """"overlap" when a chunk RAG-on actually returned shares a file and an
+    intersecting line range with any judge source segment, "no_overlap"
+    when none does, "unknown" when either input is missing or malformed.
+    """
+    if (
+        segments is None
+        or not isinstance(retrieval, dict)
+        or not isinstance(retrieval.get("candidates"), list)
+    ):
+        return "unknown"
+    spans = [span for segment in segments for span in segment.spans]
+    for candidate in retrieval["candidates"]:
+        if not candidate.get("returned"):
+            continue
+        chunk = (candidate["file_path"], candidate["start_line"], candidate["end_line"])
+        if any(spans_intersect(chunk, span) for span in spans):
+            return "overlap"
+    return "no_overlap"
+
+
+def tag_overlap(judgments, calls, segments_by_fixture):
+    """Set judgment["overlap"] from the RAG-on call with the same fixture and
+    run_index. Anything missing (old-format calls, no segments) is "unknown".
+    """
+    on_calls = {
+        (c.get("fixture"), c.get("run_index")): c
+        for c in calls
+        if c.get("rag_enabled")
+    }
+    for judgment in judgments:
+        call = on_calls.get((judgment.get("fixture"), judgment.get("run_index")))
+        retrieval = call.get("retrieval") if call is not None else None
+        judgment["overlap"] = comparison_overlap(
+            retrieval, (segments_by_fixture or {}).get(judgment.get("fixture"))
+        )
+    return judgments
 
 
 def judge_all(
@@ -706,6 +856,49 @@ def tally_judgments(judgments):
     }
 
 
+OVERLAP_VALUES = ("overlap", "no_overlap")
+
+
+def tally_overlap_split(judgments):
+    """Raw counts of scored comparisons by fixture group and overlap, for
+    wins, no_fabrication and points_to_fix_location. Skipped pairs and judge
+    failures are excluded as in tally_judgments; scored comparisons without a
+    known overlap count only toward "unknown".
+    """
+
+    def cell():
+        return {
+            "comparisons": 0,
+            "wins": {"rag_on": 0, "rag_off": 0, "tie": 0},
+            "no_fabrication": {"rag_on": 0, "rag_off": 0},
+            "points_to_fix_location": {"rag_on": 0, "rag_off": 0},
+        }
+
+    by_group = {
+        group: {value: cell() for value in OVERLAP_VALUES} for group in ("A", "B")
+    }
+    unknown = 0
+    for judgment in judgments:
+        if judgment.get("judgment_skipped") or judgment.get("judge_failure"):
+            continue
+        overlap = judgment.get("overlap")
+        if overlap not in OVERLAP_VALUES:
+            unknown += 1
+            continue
+        target = by_group[judgment["group"]][overlap]
+        target["comparisons"] += 1
+        target["wins"][judgment["winner_side"]] += 1
+        rag_on_is_a = judgment["rag_on_is_a"]
+        on_answers = judgment["a"] if rag_on_is_a else judgment["b"]
+        off_answers = judgment["b"] if rag_on_is_a else judgment["a"]
+        for key in ("no_fabrication", "points_to_fix_location"):
+            if on_answers[key]:
+                target[key]["rag_on"] += 1
+            if off_answers[key]:
+                target[key]["rag_off"] += 1
+    return {"by_group": by_group, "unknown": unknown}
+
+
 def tally_generation(calls):
     """Count calls that produced no usable explanation."""
     return {
@@ -844,6 +1037,26 @@ def print_summary(fixtures, calls, judgments, generator_model, judge_model, timi
             c = tallied["claim_counts_by_group"][group]
             print(f"  Group {group}: rag_on={c['rag_on']:<4} rag_off={c['rag_off']}")
 
+        split = tally_overlap_split(judgments)
+        print()
+        print(
+            "Split by overlap with the judge source (PROVISIONAL: the judge is "
+            "not yet calibrated; raw counts):"
+        )
+        for group in ("A", "B"):
+            for value in OVERLAP_VALUES:
+                cell = split["by_group"][group][value]
+                w = cell["wins"]
+                nf = cell["no_fabrication"]
+                pf = cell["points_to_fix_location"]
+                print(
+                    f"  Group {group} {value}: comparisons={cell['comparisons']} "
+                    f"wins rag_on={w['rag_on']} rag_off={w['rag_off']} tie={w['tie']}; "
+                    f"no_fabrication yes rag_on={nf['rag_on']} rag_off={nf['rag_off']}; "
+                    f"points_to_fix_location yes rag_on={pf['rag_on']} rag_off={pf['rag_off']}"
+                )
+        print(f"  unknown overlap (excluded from the cells above): {split['unknown']}")
+
     if timing is not None:
         print()
         print("Wall-clock time by phase:")
@@ -971,7 +1184,8 @@ def main(argv=None):
 
     print(f"Judging (concurrency {args.judge_concurrency})...")
     judge_start = time.perf_counter()
-    source_texts = build_judge_sources(fixtures, exceptions_by_fixture)
+    segments_by_fixture = build_judge_segments(fixtures, exceptions_by_fixture)
+    source_texts = _source_texts_from_segments(segments_by_fixture)
     judgments = judge_all(
         fixtures,
         calls,
@@ -981,6 +1195,7 @@ def main(argv=None):
         source_texts=source_texts,
     )
     judge_seconds = time.perf_counter() - judge_start
+    tag_overlap(judgments, calls, segments_by_fixture)
     timing = {
         "generator_seconds": generator_seconds,
         "judge_seconds": judge_seconds,
@@ -1005,9 +1220,15 @@ def main(argv=None):
             name: {
                 "sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(),
                 "text": text,
+                "spans": [
+                    [path, start, end]
+                    for segment in segments_by_fixture[name]
+                    for path, start, end in segment.spans
+                ],
             }
             for name, text in source_texts.items()
         },
+        "overlap_split": tally_overlap_split(judgments),
         "calls": calls,
         "judgments": judgments,
     }

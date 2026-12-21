@@ -15,6 +15,11 @@ import sys
 from unittest.mock import MagicMock, patch
 
 
+def _line_at(path, lineno):
+    with open(path) as f:
+        return f.read().splitlines()[lineno - 1]
+
+
 def main():
     repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     fixture_app_dir = os.path.join(repo_root, "evals", "fixture_app")
@@ -31,7 +36,13 @@ def main():
     from django.test.utils import override_settings
 
     from evals.fixtures import FIXTURES_BY_NAME
-    from evals.run import _build_judge_source, _capture_call, _hit_fixture, _reset_database
+    from evals.run import (
+        _build_judge_source,
+        _capture_call,
+        _hit_fixture,
+        _judge_segments,
+        _reset_database,
+    )
 
     _reset_database()
 
@@ -56,7 +67,21 @@ def main():
                 fixture = FIXTURES_BY_NAME[name]
                 _response, captured = _capture_call(lambda: _hit_fixture(test_client, fixture))
                 sources = _build_judge_source(fixture, captured["exception"])
-                results[name] = [{"label": label, "content": content} for label, content in sources]
+                segments = _judge_segments(fixture, captured["exception"])
+                results[name] = [
+                    {
+                        "label": label,
+                        "content": content,
+                        "spans": [list(span) for span in segment.spans],
+                        "segment_label": segment.label,
+                        "segment_content": segment.content,
+                        "span_first_lines": [
+                            _line_at(path, start) for path, start, _end in segment.spans
+                        ],
+                    }
+                    for (label, content), segment in zip(sources, segments)
+                ]
+                assert len(sources) == len(segments), name
 
     print(json.dumps(results))
     return 0
