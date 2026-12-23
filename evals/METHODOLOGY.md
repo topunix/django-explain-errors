@@ -135,3 +135,72 @@ under test (see "Fixture authoring rules" below).
 - `EXPLAIN_ERRORS_RAG_ENABLED = False`: RAG is off by default. `run.py` flips
   it on for the RAG-on pass and points `EXPLAIN_ERRORS_RAG_INCLUDE` at the
   fixture app directory before building the index.
+
+## Fix-validity oracles
+
+An oracle is a per-fixture pass condition. It decides whether a patched copy
+of the fixture app behaves correctly at the fixture URL, with no model
+involved. The oracles exist so that a suggested fix can later be judged by
+running it instead of by reading it.
+
+**Status: oracles only.** Nothing here turns an explanation into a patch, and
+no verified-fix rate exists yet.
+
+The pieces, all outside `evals/fixture_app/` so that they are never indexed:
+
+- `oracles.py`: one oracle per fixture. Each takes a `django.test.Client` and
+  returns whether it passed and why.
+- `oracle_fixes.py`: a known-good fix and a swallow fix per fixture, as
+  exact-string edits.
+- `oracle_runner.py`: copies the fixture app to a temporary directory, applies
+  the edits to the copy, and runs one oracle in a subprocess against a freshly
+  migrated and seeded database. A crash or a timeout (30 seconds) is a failed
+  oracle with a reason. An edit whose old text does not match exactly once
+  raises.
+
+"No 500 on a second request" is too weak a condition, because wrapping the
+view in `try/except` meets it. So each oracle is held to three checks, which
+run offline as part of the test suite (`tests/test_eval_oracles.py`):
+
+1. It fails on the unpatched app, with the fixture's own exception.
+2. It passes on the known-good fix.
+3. It fails on a swallow fix, where the view catches `Exception` and returns
+   an empty 200.
+
+"Containing" below refers to the response body text.
+
+| Fixture | Pass condition |
+|---|---|
+| `none_attribute` | With nothing published: 404, or 200 with a non-empty body that shows no draft. After "Hello World" is published: 200 containing "Hello World". |
+| `str_recursion` | 200 containing "Reader" or "Great post!", and not "No comments yet." |
+| `bad_lookup` | After Alex Kim is given one post: 200 containing "Ada Lovelace" (two posts), and neither "Alex Kim" (one) nor "Grace Hopper" (none). |
+| `missing_profile` | `/authors/2/bio/`: 404, or 200 with a non-empty body. `/authors/1/bio/`: 200 containing "Mathematician and the first programmer." |
+| `non_unique_get` | 200 containing "Grace Hopper". With `?name=Ada Lovelace`: 200 containing "Ada Lovelace". |
+| `unexpected_kwarg` | 200 containing "Hello World" at the unchanged URL. |
+| `unvalidated_int` | `?page=oops`: 400, 404, or 200 containing "Hello World". `?page=1`: 200 containing "Hello World" and "Second Post". |
+| `missing_fk` | After "Second Post" is reassigned to Alex Kim: 200 containing "Created draft", and a "Copy of Second Post" row by Alex Kim. |
+| `missing_post_key` | Either a 2xx or 3xx with the submitted comment saved on post 1, where a 200 also needs a non-empty body without "None"; or a 400 with no such comment saved. |
+| `get_not_404` | `/posts/no-such-post/edit/`: 404. `/posts/hello-world/edit/`: 200 containing "Hello World". |
+| `template_typo` | 200 containing "Hello World" and "My first post." |
+| `url_name_typo` | 200 containing "Hello World" and `href="/posts/hello-world/print/"`. |
+| `missing_tag_library` | 200 containing "Hello World". After "Hello World" is published three days ago: 200 also containing "3 days". |
+| `import_typo` | 200 with content type `text/csv`, containing "1,Hello World" and "2,Second Post". |
+| `unclosed_tag` | 200 containing "Hello World", "Second Post" and "(draft)". After "Hello World" is published: exactly one "(published)" and one "(draft)". |
+
+Some conditions change a row before the request. The seed data alone cannot
+tell certain wrong fixes from right ones: for example, no seeded author has
+exactly one post, so "has any post" and "has more than one post" select the
+same authors.
+
+Known limits:
+
+- For `none_attribute`, `missing_profile` and `missing_post_key`, the swallow
+  fix fails only because its body is empty. A view that swallows the exception
+  and returns some text passes these three.
+- For the same reason, a `missing_profile` fix that returns an empty bio for
+  an author without a profile fails, although it is a reasonable fix.
+- `import_typo` has a second bug behind the first. Once `csvv` is corrected to
+  `csv`, `csv.writer(buffer)` raises `TypeError` because `buffer` is a list.
+  Only a fix that repairs both passes.
+- A fix that needs a new migration fails, because the runner only applies the
+  migrations that are in the copy.
