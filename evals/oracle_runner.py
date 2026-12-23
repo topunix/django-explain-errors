@@ -94,13 +94,14 @@ def run_oracle(name, edits=(), timeout=TIMEOUT_SECONDS):
                 return OracleResult(False, f"timed out after {timeout} seconds")
 
         try:
-            return OracleResult(*json.loads(result_path.read_text(encoding="utf-8")))
-        except (OSError, ValueError):
+            passed, reason = json.loads(result_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError, TypeError):
             lines = output_path.read_text(encoding="utf-8", errors="replace").split("\n")
             last_line = next((line for line in reversed(lines) if line.strip()), "no output")
             return OracleResult(
                 False, f"crashed with exit code {proc.returncode}: {last_line.strip()[:300]}"
             )
+        return OracleResult(passed, reason)
 
 
 def _child_env():

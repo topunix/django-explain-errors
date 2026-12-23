@@ -241,6 +241,18 @@ class OracleRunnerTest(unittest.TestCase):
         self.assertFalse(passed)
         self.assertIn("crashed with exit code 0", reason)
 
+    def test_result_file_of_the_wrong_shape_is_a_failed_oracle(self):
+        for written in ("{}", "[true]"):
+            with self.subTest(written=written):
+                passed, reason = self._run_with_view_code(
+                    "    import os, sys\n"
+                    '    with open(sys.argv[3], "w") as result_file:\n'
+                    f"        result_file.write({written!r})\n"
+                    "    os._exit(0)\n"
+                )
+                self.assertFalse(passed)
+                self.assertIn("crashed with exit code 0", reason)
+
     def test_subprocess_has_no_credentials_and_no_explain_errors_middleware(self):
         ambient = {
             "OPENAI_API_KEY": "x",
