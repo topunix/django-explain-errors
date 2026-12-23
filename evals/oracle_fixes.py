@@ -1,9 +1,8 @@
 """Two hand-written fixes per fixture, used to check the oracles themselves.
 
 - `known_good`: a correct fix. The fixture's oracle must pass it.
-- `swallow`: the exception is caught with a bare `except Exception` in the
-  view that serves the fixture URL, which then returns an empty 200. The
-  oracle must fail it.
+- `swallow`: the view that serves the fixture URL is decorated to catch any
+  `Exception` and return an empty 200. The oracle must fail it.
 
 Each fix is a list of `Edit`s: exact-string replacements in a copy of
 evals/fixture_app/, applied by evals/oracle_runner.py. An edit's `old` text
@@ -12,7 +11,6 @@ must occur exactly once in its file.
 The known-good fixes are answer keys. Nothing here may be copied into
 evals/fixture_app/, which is indexed for retrieval.
 """
-import textwrap
 from collections import namedtuple
 
 # `path` is relative to the fixture app's root.
@@ -22,20 +20,27 @@ Fixes = namedtuple("Fixes", ["known_good", "swallow"])
 VIEWS = "blog/views.py"
 
 
-def _swallow(view_body):
-    """Wrap `view_body`, the exact source of a view's statements, in a
-    try/except that returns an empty 200.
+_SWALLOW_DECORATOR = (
+    "def _swallow_errors(view):\n"
+    "    def wrapper(*args, **kwargs):\n"
+    "        try:\n"
+    "            return view(*args, **kwargs)\n"
+    "        except Exception:\n"
+    '            return HttpResponse("")\n'
+    "    return wrapper\n"
+    "\n"
+    "\n"
+)
+
+
+def _swallow(signature):
+    """Decorate the view whose `def` line is `signature`, so that any
+    exception it raises becomes an empty 200.
+
+    A decorator, not a try/except in the body, because a call can raise before
+    the body runs (unexpected_kwarg).
     """
-    return [
-        Edit(
-            VIEWS,
-            view_body,
-            "    try:\n"
-            + textwrap.indent(view_body, "    ")
-            + "    except Exception:\n"
-            + '        return HttpResponse("")\n',
-        )
-    ]
+    return [Edit(VIEWS, signature, _SWALLOW_DECORATOR + "@_swallow_errors\n" + signature)]
 
 
 FIXES = {
@@ -49,20 +54,13 @@ FIXES = {
                 '    return render(request, "blog/post_detail.html", {"post": post, "title": post.title})\n',
             ),
         ],
-        swallow=_swallow(
-            '    post = Post.objects.filter(published_at__isnull=False).order_by("-published_at").first()\n'
-            '    return render(request, "blog/post_detail.html", {"post": post, "title": post.title})\n'
-        ),
+        swallow=_swallow("def latest_post(request):"),
     ),
     "str_recursion": Fixes(
         known_good=[
             Edit("blog/models.py", "{self.author_name}: {str(self)}", "{self.author_name}: {self.body}"),
         ],
-        swallow=_swallow(
-            "    post = get_object_or_404(Post, slug=slug)\n"
-            '    lines = [str(comment) for comment in post.comments.order_by("-id")]\n'
-            '    return HttpResponse("\\n".join(lines) or "No comments yet.")\n'
-        ),
+        swallow=_swallow("def post_comments(request, slug):"),
     ),
     "bad_lookup": Fixes(
         known_good=[
@@ -77,10 +75,7 @@ FIXES = {
                 'Author.objects.annotate(post_count=Count("posts")).filter(post_count__gt=1)',
             ),
         ],
-        swallow=_swallow(
-            "    authors = Author.objects.filter(post_count__gt=1)\n"
-            '    return render(request, "blog/author_list.html", {"authors": authors})\n'
-        ),
+        swallow=_swallow("def prolific_authors(request):"),
     ),
     "missing_profile": Fixes(
         known_good=[
@@ -96,10 +91,7 @@ FIXES = {
                 "    return HttpResponse(profile.bio)\n",
             ),
         ],
-        swallow=_swallow(
-            "    author = get_object_or_404(Author, pk=author_id)\n"
-            "    return HttpResponse(author.profile.bio)\n"
-        ),
+        swallow=_swallow("def author_bio(request, author_id):"),
     ),
     "non_unique_get": Fixes(
         known_good=[
@@ -111,11 +103,7 @@ FIXES = {
                 '        return HttpResponse("No such author.", status=404)\n',
             ),
         ],
-        swallow=_swallow(
-            '    name = request.GET.get("name", "Grace Hopper")\n'
-            "    author = Author.objects.get(name=name)\n"
-            '    return render(request, "blog/author_detail.html", {"author": author})\n'
-        ),
+        swallow=_swallow("def author_by_name(request):"),
     ),
     "unexpected_kwarg": Fixes(
         known_good=[
@@ -125,25 +113,7 @@ FIXES = {
                 "def post_preview(request, post_id, revision):",
             ),
         ],
-        # The call itself raises, before the view body runs, so a try/except
-        # in the body would catch nothing.
-        swallow=[
-            Edit(
-                VIEWS,
-                "def post_preview(request, post_id):",
-                "def _swallow_errors(view):\n"
-                "    def wrapper(*args, **kwargs):\n"
-                "        try:\n"
-                "            return view(*args, **kwargs)\n"
-                "        except Exception:\n"
-                '            return HttpResponse("")\n'
-                "    return wrapper\n"
-                "\n"
-                "\n"
-                "@_swallow_errors\n"
-                "def post_preview(request, post_id):",
-            ),
-        ],
+        swallow=_swallow("def post_preview(request, post_id):"),
     ),
     "unvalidated_int": Fixes(
         known_good=[
@@ -156,12 +126,7 @@ FIXES = {
                 '        return HttpResponse("Invalid page number.", status=400)\n',
             ),
         ],
-        swallow=_swallow(
-            '    page = int(request.GET["page"])\n'
-            "    start = (page - 1) * 5\n"
-            '    posts = Post.objects.order_by("id")[start:start + 5]\n'
-            '    return render(request, "blog/post_list.html", {"posts": posts})\n'
-        ),
+        swallow=_swallow("def post_page(request):"),
     ),
     "missing_fk": Fixes(
         known_good=[
@@ -171,15 +136,7 @@ FIXES = {
                 "        author=latest.author,\n        body=latest.body,\n",
             ),
         ],
-        swallow=_swallow(
-            '    latest = Post.objects.order_by("-id").first()\n'
-            "    draft = Post.objects.create(\n"
-            '        title=f"Copy of {latest.title}",\n'
-            '        slug=f"copy-of-{latest.slug}",\n'
-            "        body=latest.body,\n"
-            "    )\n"
-            '    return HttpResponse(f"Created draft #{draft.id}")\n'
-        ),
+        swallow=_swallow("def clone_latest_post(request):"),
     ),
     "missing_post_key": Fixes(
         known_good=[
@@ -191,18 +148,7 @@ FIXES = {
                 '    return HttpResponse("Thanks! Your comment is waiting for approval.")\n',
             ),
         ],
-        swallow=_swallow(
-            "    form = request.POST.dict()\n"
-            '    post = get_object_or_404(Post, pk=form["post_id"])\n'
-            "    Comment.objects.create(\n"
-            "        post=post,\n"
-            '        author_name=form["name"],\n'
-            '        body=form["body"],\n'
-            "    )\n"
-            "    return HttpResponse(\n"
-            '        "Thanks! We\'ll email " + form["email"] + " when your comment is approved."\n'
-            "    )\n"
-        ),
+        swallow=_swallow("def create_comment(request):"),
     ),
     "get_not_404": Fixes(
         known_good=[
@@ -214,10 +160,7 @@ FIXES = {
                 '    return render(request, "blog/post_edit.html", {"post": post})\n',
             ),
         ],
-        swallow=_swallow(
-            "    post = Post.objects.get(slug=slug)\n"
-            '    return render(request, "blog/post_edit.html", {"post": post})\n'
-        ),
+        swallow=_swallow("def edit_post(request, slug):"),
     ),
     "template_typo": Fixes(
         known_good=[
@@ -227,10 +170,7 @@ FIXES = {
                 '"blog/post_detail.html", {"post": post})',
             ),
         ],
-        swallow=_swallow(
-            "    post = get_object_or_404(Post, slug=slug)\n"
-            '    return render(request, "blog/post_detial.html", {"post": post})\n'
-        ),
+        swallow=_swallow("def print_post(request, slug):"),
     ),
     "url_name_typo": Fixes(
         known_good=[
@@ -240,10 +180,7 @@ FIXES = {
                 "{% url 'post-detail' slug=post.slug %}",
             ),
         ],
-        swallow=_swallow(
-            "    post = get_object_or_404(Post, slug=slug)\n"
-            '    return render(request, "blog/related_posts.html", {"post": post})\n'
-        ),
+        swallow=_swallow("def related_posts(request, slug):"),
     ),
     "missing_tag_library": Fixes(
         known_good=[
@@ -253,10 +190,7 @@ FIXES = {
                 '    "django.contrib.auth",\n    "django.contrib.humanize",\n',
             ),
         ],
-        swallow=_swallow(
-            "    post = get_object_or_404(Post, slug=slug)\n"
-            '    return render(request, "blog/post_timeago.html", {"post": post})\n'
-        ),
+        swallow=_swallow("def post_timeago(request, slug):"),
     ),
     # Two bugs, not one: with the import repaired, csv.writer() raises
     # TypeError because a list has no write() method.
@@ -267,15 +201,7 @@ FIXES = {
             Edit(VIEWS, "csvv.writer(buffer)", "csv.writer(buffer)"),
             Edit(VIEWS, '"\\n".join(buffer)', "buffer.getvalue()"),
         ],
-        swallow=_swallow(
-            "    import csvv\n"
-            "\n"
-            "    buffer = []\n"
-            "    writer = csvv.writer(buffer)\n"
-            '    for post in Post.objects.order_by("id"):\n'
-            "        writer.writerow([post.id, post.title])\n"
-            '    return HttpResponse("\\n".join(buffer), content_type="text/csv")\n'
-        ),
+        swallow=_swallow("def export_posts_csv(request):"),
     ),
     "unclosed_tag": Fixes(
         known_good=[
@@ -285,9 +211,6 @@ FIXES = {
                 "      (draft)\n    {% endif %}\n",
             ),
         ],
-        swallow=_swallow(
-            '    posts = Post.objects.order_by("-id")\n'
-            '    return render(request, "blog/post_archive.html", {"posts": posts})\n'
-        ),
+        swallow=_swallow("def post_archive(request):"),
     ),
 }
