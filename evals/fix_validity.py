@@ -235,35 +235,27 @@ def plan_items(results):
     calls = results.get("calls") or []
     answers = _judge_answers(results.get("judgments") or [])
 
-    planned = [
-        (
-            call["fixture"],
-            call.get("run_index"),
-            "rag_on" if call.get("rag_enabled") else "rag_off",
-            call["explanation"],
-        )
-        for call in calls
-        if not is_generation_failure(call)
-    ]
+    def plan(name, run_index, arm, explanation):
+        judged = answers.get((name, run_index, arm), {})
+        return {
+            "fixture": name,
+            "group": FIXTURES_BY_NAME[name].group,
+            "run_index": run_index,
+            "arm": arm,
+            "explanation": explanation,
+            "judge_identifies_cause": judged.get("identifies_cause"),
+            "judge_fix_would_work": judged.get("fix_would_work"),
+        }
+
+    items = []
+    for call in calls:
+        if not is_generation_failure(call):
+            arm = "rag_on" if call.get("rag_enabled") else "rag_off"
+            items.append(plan(call["fixture"], call.get("run_index"), arm, call["explanation"]))
     for name, run_index in dict.fromkeys((c["fixture"], c.get("run_index")) for c in calls):
         fixture = FIXTURES_BY_NAME[name]
         explanation = CONTROL_EXPLANATION_TEMPLATE.format(method=fixture.method, url=fixture.url)
-        planned.append((name, run_index, "control", explanation))
-
-    items = []
-    for name, run_index, arm, explanation in planned:
-        judged = answers.get((name, run_index, arm), {})
-        items.append(
-            {
-                "fixture": name,
-                "group": FIXTURES_BY_NAME[name].group,
-                "run_index": run_index,
-                "arm": arm,
-                "explanation": explanation,
-                "judge_identifies_cause": judged.get("identifies_cause"),
-                "judge_fix_would_work": judged.get("fix_would_work"),
-            }
-        )
+        items.append(plan(name, run_index, "control", explanation))
     return items
 
 
@@ -394,9 +386,22 @@ def _judge_vs_oracle(items):
     }
 
 
+def _table_row(*cells):
+    return "| " + " | ".join(map(str, cells)) + " |"
+
+
 def format_report(results):
     """The report as Markdown, for a terminal and for a workflow summary."""
     report = results["report"]
+    sections = (
+        _format_arms(results, report["arms"]),
+        _format_fixtures(report["fixtures"]),
+        _format_judge_vs_oracle(report["judge_vs_oracle"]),
+    )
+    return "\n\n".join("\n".join(lines) for lines in sections)
+
+
+def _format_arms(results, arms):
     generation = results["source_generation"]
     lines = [
         "## Fix validity",
@@ -414,33 +419,47 @@ def format_report(results):
         "| Verified | Patcher failed (excluded) |",
         "|---|---|---|---|---|---|---|---|",
     ]
-    for arm, groups in report["arms"].items():
+    for arm, groups in arms.items():
         for group, row in groups.items():
             explained = "n/a"
             if row["explained"] is not None:
                 explained = f"{row['explained']} ({row['explained_unknown']} unknown)"
             lines.append(
-                f"| {arm} | {group} | {row['explanations']} | {explained} "
-                f"| {row['fix_proposed']} | {row['patch_applied']} | {row['verified']} "
-                f"| {row['patcher_failed']} |"
+                _table_row(
+                    arm,
+                    group,
+                    row["explanations"],
+                    explained,
+                    row["fix_proposed"],
+                    row["patch_applied"],
+                    row["verified"],
+                    row["patcher_failed"],
+                )
             )
+    return lines
 
-    lines += [
-        "",
+
+def _format_fixtures(fixtures):
+    lines = [
         "### Verified out of attempted, per fixture",
         "",
-        "| Fixture | " + " | ".join(ARMS) + " |",
+        _table_row("Fixture", *ARMS),
         "|---" * (1 + len(ARMS)) + "|",
     ]
-    for name, row in report["fixtures"].items():
-        cells = [f"{row[arm]['verified']} of {row[arm]['attempted']}" for arm in ARMS]
+    for name, row in fixtures.items():
         weak = " (weak oracle)" if row["weak_oracle"] else ""
-        lines.append(f"| `{name}`{weak} | " + " | ".join(cells) + " |")
+        cells = [f"{row[arm]['verified']} of {row[arm]['attempted']}" for arm in ARMS]
+        lines.append(_table_row(f"`{name}`{weak}", *cells))
     lines += [
         "",
         "Attempted counts every explanation the patch writer answered. A weak oracle also "
         "passes a fix that swallows the exception and returns some text.",
-        "",
+    ]
+    return lines
+
+
+def _format_judge_vs_oracle(tables):
+    lines = [
         "### Judge versus oracle",
         "",
         "The judge's `fix_would_work` against the oracle. A disagreement can come from the "
@@ -449,14 +468,12 @@ def format_report(results):
         "| Arm | Judge says | Verified | Not verified |",
         "|---|---|---|---|",
     ]
-    for arm, table in report["judge_vs_oracle"].items():
+    for arm, table in tables.items():
         for answer, row in (("would work", table["judge_yes"]), ("would not", table["judge_no"])):
-            lines.append(f"| {arm} | {answer} | {row['verified']} | {row['not_verified']} |")
-    unknown = ", ".join(
-        f"{arm} {table['judge_unknown']}" for arm, table in report["judge_vs_oracle"].items()
-    )
+            lines.append(_table_row(arm, answer, row["verified"], row["not_verified"]))
+    unknown = ", ".join(f"{arm} {table['judge_unknown']}" for arm, table in tables.items())
     lines += ["", f"Not in the table, because the judge gave no answer: {unknown}."]
-    return "\n".join(lines)
+    return lines
 
 
 def get_patcher_model():
@@ -494,7 +511,7 @@ def main(argv=None):
         stage.add_argument("--out", type=Path, required=True, help="the JSON file to write")
     args = parser.parse_args(argv)
 
-    # Before the stage runs, so that a bad path cannot lose paid-for replies.
+    # Before the stage runs, so that a missing directory cannot lose paid-for replies.
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps(args.command(args), indent=2), encoding="utf-8")
     print(f"Wrote {args.out}", file=sys.stderr)
