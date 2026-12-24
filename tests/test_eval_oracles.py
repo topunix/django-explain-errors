@@ -9,9 +9,11 @@ import hashlib
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -80,6 +82,22 @@ def _fixture_app_files():
         for path in sorted(FIXTURE_APP_DIR.rglob("*"))
         if path.is_file()
     }
+
+
+def _is_running(pid):
+    """False for a zombie: it has exited and only waits to be reaped."""
+    stat = subprocess.run(["ps", "-o", "stat=", "-p", pid], capture_output=True, text=True).stdout
+    return bool(stat.strip()) and not stat.startswith("Z")
+
+
+def _still_running(pids, seconds=2):
+    """The `pids` that have not exited after `seconds`: a killed process can
+    take a moment to go.
+    """
+    deadline = time.monotonic() + seconds
+    while any(map(_is_running, pids)) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    return [pid for pid in pids if _is_running(pid)]
 
 
 class OracleRegistryTest(unittest.TestCase):
@@ -230,6 +248,37 @@ class OracleRunnerTest(unittest.TestCase):
         self.assertFalse(passed)
         self.assertEqual(reason, "timed out after 3 seconds")
 
+    @unittest.skipIf(os.name == "nt", "the runner has no process group to stop on Windows")
+    def test_processes_the_app_started_do_not_outlive_the_run(self):
+        # An empty environment leaves only the process group to find it by.
+        children = ['subprocess.Popen(["sleep", "60"], env={})']
+        if sys.platform == "linux":
+            # Outside the process group, so only its environment gives it away.
+            children.append('subprocess.Popen(["sleep", "60"], start_new_session=True)')
+        endings = {
+            "timeout": ("    import time\n    time.sleep(60)\n", "timed out after 5 seconds"),
+            "normal exit": ("", "HTTP 500"),
+        }
+        for ending, (code, expected_reason) in endings.items():
+            with self.subTest(ending=ending), tempfile.TemporaryDirectory() as tmp:
+                pid_file = Path(tmp) / "pids"
+                passed, reason = self._run_with_view_code(
+                    "    import subprocess\n"
+                    f"    children = [{', '.join(children)}]\n"
+                    f'    with open({str(pid_file)!r}, "w") as pid_file:\n'
+                    "        print(*[child.pid for child in children], file=pid_file)\n"
+                    + code,
+                    timeout=5 if ending == "timeout" else TIMEOUT_SECONDS,
+                )
+                pids = pid_file.read_text().split()
+                running = _still_running(pids)
+                for pid in running:
+                    os.kill(int(pid), signal.SIGKILL)
+                self.assertFalse(passed)
+                self.assertIn(expected_reason, reason)
+                self.assertEqual(len(pids), len(children))
+                self.assertEqual(running, [])
+
     def test_app_that_crashes_is_a_failed_oracle(self):
         passed, reason = run_oracle(
             "bad_lookup", [Edit("blog/models.py", "class Author(models.Model):", "class Author(")]
@@ -241,24 +290,70 @@ class OracleRunnerTest(unittest.TestCase):
         self.assertFalse(passed)
         self.assertIn("crashed with exit code 0", reason)
 
+    def _run_with_result_file(self, written):
+        """Run an oracle whose view writes `written` as the result file, then exits."""
+        return self._run_with_view_code(
+            "    import os, sys\n"
+            '    with open(sys.argv[3], "w") as result_file:\n'
+            f"        result_file.write({written!r})\n"
+            "    os._exit(0)\n"
+        )
+
     def test_result_file_of_the_wrong_shape_is_a_failed_oracle(self):
-        for written in ("{}", "[true]"):
-            with self.subTest(written=written):
-                passed, reason = self._run_with_view_code(
-                    "    import os, sys\n"
-                    '    with open(sys.argv[3], "w") as result_file:\n'
-                    f"        result_file.write({written!r})\n"
-                    "    os._exit(0)\n"
-                )
-                self.assertFalse(passed)
+        for written in (
+            "{}",
+            "[true]",
+            '{"a": 1, "b": 2}',
+            '[true, "ok"]',
+            "not json",
+            "[" * 100_000,
+        ):
+            with self.subTest(written=written[:20]):
+                passed, reason = self._run_with_result_file(written)
+                self.assertIs(passed, False)
                 self.assertIn("crashed with exit code 0", reason)
 
-    def test_subprocess_has_no_credentials_and_no_explain_errors_middleware(self):
+    def test_result_file_with_a_wrong_nonce_is_a_failed_oracle(self):
+        passed, reason = self._run_with_result_file(
+            '{"nonce": "0123456789abcdef0123456789abcdef", "passed": true, "reason": "ok"}'
+        )
+        self.assertIs(passed, False)
+        self.assertIn("crashed with exit code 0", reason)
+
+    def test_result_file_with_the_right_nonce_still_needs_the_exact_shape(self):
+        result = {"nonce": "n", "passed": True, "reason": "ok"}
+        with patch("evals.oracle_runner.secrets.token_hex", return_value="n"):
+            # The control: with nothing wrong, this file is accepted.
+            self.assertEqual(self._run_with_result_file(json.dumps(result)), (True, "ok"))
+            for change in ({"passed": 1}, {"passed": "true"}, {"reason": None}, {"extra": 1}):
+                with self.subTest(change=change):
+                    passed, reason = self._run_with_result_file(json.dumps({**result, **change}))
+                    self.assertIs(passed, False)
+                    self.assertIn("crashed with exit code 0", reason)
+
+    def test_nonce_is_consumed_before_any_app_code_runs(self):
+        # settings.py is the first file of the app to be imported.
+        code = "import sys\nraise OSError(repr(sys.stdin.read()))\n"
+        passed, reason = run_oracle("bad_lookup", [Edit("settings.py", "import os\n", code)])
+        self.assertFalse(passed)
+        self.assertIn("OSError: ''", reason)
+
+    def test_app_that_deletes_the_run_directory_is_a_failed_oracle(self):
+        passed, reason = self._run_with_view_code(
+            "    import os, shutil, tempfile\n"
+            "    shutil.rmtree(tempfile.gettempdir())\n"
+            "    os._exit(0)\n"
+        )
+        self.assertIs(passed, False)
+        self.assertEqual(reason, "crashed with exit code 0: no output")
+
+    def test_subprocess_has_no_ambient_variables_and_no_explain_errors_middleware(self):
         ambient = {
             "OPENAI_API_KEY": "x",
             "ORACLE_TEST_token": "x",
             "ORACLE_TEST_SECRET_VALUE": "x",
             "ORACLE_TEST_PLAIN": "x",
+            "DATABASE_URL": "x",
         }
         code = (
             "    import os\n"
@@ -269,7 +364,17 @@ class OracleRunnerTest(unittest.TestCase):
         with patch.dict(os.environ, ambient):
             passed, reason = self._run_with_view_code(code)
         self.assertFalse(passed)
-        self.assertIn("RuntimeError: env=['ORACLE_TEST_PLAIN'] middleware=[]", reason)
+        self.assertIn("RuntimeError: env=[] middleware=[]", reason)
+
+    def test_home_and_temp_directory_are_the_runs_own(self):
+        passed, reason = self._run_with_view_code(
+            "    import os, sys, tempfile\n"
+            "    run_dir = os.path.dirname(sys.argv[3])\n"
+            '    dirs = [os.environ["HOME"], tempfile.gettempdir()]\n'
+            '    raise RuntimeError(f"own={[path == run_dir for path in dirs]}")\n'
+        )
+        self.assertFalse(passed)
+        self.assertIn("RuntimeError: own=[True, True]", reason)
 
     def test_real_fixture_app_is_byte_identical_after_a_run(self):
         before = _fixture_app_files()

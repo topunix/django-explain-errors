@@ -8,14 +8,21 @@ evals/fixture_app/ is only ever read.
 
 A subprocess, because Django populates its app registry once per process and
 every patched copy needs its own. No API is called: the explain_errors
-middleware is removed and the subprocess gets no credentials.
+middleware is removed and the subprocess inherits only the environment
+variables in ENV_ALLOWLIST.
 """
+import contextlib
+import glob
 import json
 import os
+import secrets
 import shutil
+import signal
+import site
 import subprocess
 import sys
 import tempfile
+import time
 from collections import namedtuple
 from pathlib import Path
 
@@ -24,7 +31,18 @@ REPO_ROOT = EVALS_DIR.parent
 FIXTURE_APP_DIR = EVALS_DIR / "fixture_app"
 
 TIMEOUT_SECONDS = 30
-SECRET_NAME_PARTS = ("KEY", "TOKEN", "SECRET")
+KILL_SECONDS = 5
+
+# The only variables the subprocess inherits, each only if it is set. Nothing
+# else in the parent's environment reaches the patched app.
+ENV_ALLOWLIST = (
+    "PATH",
+    "LD_LIBRARY_PATH",  # a shared-library Python build may not start without it
+    "LANG",
+    "LC_ALL",
+    "LC_CTYPE",
+    "SYSTEMROOT",  # Windows
+)
 
 OracleResult = namedtuple("OracleResult", ["passed", "reason"])
 
@@ -59,7 +77,8 @@ def run_oracle(name, edits=(), timeout=TIMEOUT_SECONDS):
     """Return the OracleResult for fixture `name` with `edits` applied.
 
     A patched app that crashes or outlives `timeout` is a failed oracle with
-    a reason. Edits that do not apply raise EditError.
+    a reason. Edits that do not apply raise EditError. Processes the patched
+    app started are killed before this returns.
     """
     with tempfile.TemporaryDirectory(prefix="oracle-") as work_dir:
         work_dir = Path(work_dir)
@@ -72,57 +91,126 @@ def run_oracle(name, edits=(), timeout=TIMEOUT_SECONDS):
         apply_edits(app_dir, edits)
 
         # The verdict comes back in a file, so output printed by the patched
-        # app cannot be mistaken for it. Output goes to a file rather than a
-        # pipe, so a process the app leaves behind cannot block the runner.
+        # app cannot be mistaken for it, and carries a nonce, so neither can a
+        # file the app writes there. Output goes to a file rather than a pipe,
+        # so a process the app leaves behind cannot block the runner.
+        nonce = secrets.token_hex(16)
         result_path = work_dir / "result.json"
         output_path = work_dir / "output.txt"
-        with open(output_path, "wb") as output:
+        with open(output_path, "wb") as output, subprocess.Popen(
+            [
+                sys.executable, "-m", "evals.oracle_runner",
+                name, str(app_dir), str(result_path),
+            ],
+            cwd=str(work_dir),
+            env=_child_env(work_dir),
+            stdin=subprocess.PIPE,
+            stdout=output,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,  # ignored on Windows
+        ) as proc:
             try:
-                proc = subprocess.run(
-                    [
-                        sys.executable, "-m", "evals.oracle_runner",
-                        name, str(app_dir), str(result_path),
-                    ],
-                    cwd=str(work_dir),
-                    env=_child_env(),
-                    stdin=subprocess.DEVNULL,
-                    stdout=output,
-                    stderr=subprocess.STDOUT,
-                    timeout=timeout,
-                )
+                proc.communicate(nonce.encode("ascii"), timeout)
             except subprocess.TimeoutExpired:
                 return OracleResult(False, f"timed out after {timeout} seconds")
+            finally:
+                _kill_run(proc, work_dir)
 
-        try:
-            passed, reason = json.loads(result_path.read_text(encoding="utf-8"))
-        except (OSError, ValueError, TypeError):
-            lines = output_path.read_text(encoding="utf-8", errors="replace").split("\n")
-            last_line = next((line for line in reversed(lines) if line.strip()), "no output")
-            return OracleResult(
-                False, f"crashed with exit code {proc.returncode}: {last_line.strip()[:300]}"
-            )
-        return OracleResult(passed, reason)
+        result = _read_result(result_path, nonce)
+        if result is None:
+            reason = f"crashed with exit code {proc.returncode}: {_last_line(output_path)}"
+            result = OracleResult(False, reason)
+        return result
 
 
-def _child_env():
-    env = {
-        name: value
-        for name, value in os.environ.items()
-        if not any(part in name.upper() for part in SECRET_NAME_PARTS)
-    }
+def _child_env(work_dir):
+    env = {name: os.environ[name] for name in ENV_ALLOWLIST if name in os.environ}
+    for name in ("HOME", "TMPDIR", "TEMP", "TMP"):
+        env[name] = str(work_dir)
+    # HOME also locates the user site directory, which is where Django is
+    # after a `pip install --user`.
+    env["PYTHONUSERBASE"] = site.getuserbase()
     # The subprocess starts in the temporary directory, not the repo root, so
     # that nothing resolved from the working directory (such as a .env file)
     # comes from the repo.
-    paths = [str(REPO_ROOT), env.get("PYTHONPATH")]
-    env["PYTHONPATH"] = os.pathsep.join(path for path in paths if path)
+    env["PYTHONPATH"] = str(REPO_ROOT)
     env["DJANGO_SETTINGS_MODULE"] = "settings"
     return env
+
+
+def _kill_run(proc, work_dir):
+    """Kill `proc` and every process it started, whether or not it has exited.
+
+    Its process group covers most of them. On Linux, one that moved to a
+    session of its own is found by the environment it inherited, which names
+    this run's directory. On Windows only `proc` itself is killed.
+    """
+    if os.name == "nt":
+        proc.kill()
+        return
+    deadline = time.monotonic() + KILL_SECONDS
+    while True:
+        # Nothing left to kill is fine; macOS reports it as PermissionError.
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(proc.pid, signal.SIGKILL)
+        # Looked up again after each kill, because a process can start another
+        # before it dies.
+        pids = _pids_started_by_run(work_dir)
+        if not pids or time.monotonic() > deadline:
+            return
+        for pid in pids:
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(pid, signal.SIGKILL)
+        time.sleep(0.01)
+
+
+def _pids_started_by_run(work_dir):
+    """The live processes whose environment names `work_dir`. Zombies do not
+    count: theirs reads as empty. Always an empty list without a Linux /proc.
+    """
+    pids = []
+    for path in glob.glob("/proc/[0-9]*/environ"):
+        try:
+            environ = Path(path).read_bytes()
+        except OSError:
+            continue  # it exited, or belongs to another user
+        if os.fsencode(work_dir) in environ:
+            pids.append(int(Path(path).parent.name))
+    return pids
+
+
+def _read_result(path, nonce):
+    """Return the OracleResult in the file at `path`, or None unless the file
+    is exactly what `_child_main` writes for this run's `nonce`.
+    """
+    try:
+        result = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError):
+        return None
+    if not isinstance(result, dict) or set(result) != {"nonce", "passed", "reason"}:
+        return None
+    passed, reason = result["passed"], result["reason"]
+    if result["nonce"] != nonce or not isinstance(passed, bool) or not isinstance(reason, str):
+        return None
+    return OracleResult(passed, reason)
+
+
+def _last_line(output_path):
+    """The last line the subprocess printed, shortened to fit in a reason."""
+    try:
+        lines = output_path.read_text(encoding="utf-8", errors="replace").split("\n")
+    except OSError:
+        lines = []  # the patched app deleted it
+    return next((line.strip()[:300] for line in reversed(lines) if line.strip()), "no output")
 
 
 def _child_main(name, app_dir, result_path):
     """Runs in the subprocess. An error that escapes leaves no result file,
     which the parent reports as a crash.
     """
+    # Read before any of the patched app's code runs, its settings included.
+    nonce = sys.stdin.read()
+
     sys.path.insert(0, app_dir)
 
     from django.conf import settings
@@ -148,7 +236,8 @@ def _child_main(name, app_dir, result_path):
 
     # Without this the client re-raises a view's exception instead of
     # returning the 500 the oracle is meant to judge.
-    result = ORACLES[name](Client(raise_request_exception=False))
+    passed, reason = ORACLES[name](Client(raise_request_exception=False))
+    result = {"nonce": nonce, "passed": passed, "reason": reason}
     Path(result_path).write_text(json.dumps(result), encoding="utf-8")
 
 
