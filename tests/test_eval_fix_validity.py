@@ -657,5 +657,39 @@ class EndToEndTest(unittest.TestCase):
         self.assertEqual(printed, format_report(verified) + "\n")
 
 
+class WorkflowTest(unittest.TestCase):
+    """The job that runs model-written code must hold no credential."""
+
+    @classmethod
+    def setUpClass(cls):
+        path = REPO_ROOT / ".github" / "workflows" / "fix-validity.yml"
+        cls.workflow = path.read_text(encoding="utf-8")
+        cls.before_jobs, jobs = cls.workflow.split("\njobs:\n")
+        cls.patch_job, cls.verify_job = jobs.split("\n  verify:\n")
+
+    def test_verify_job_has_no_credential(self):
+        self.assertIn("fix_validity.py verify", self.verify_job)
+        for text in ("secrets.", "API_KEY", "secrets[", "secrets:", "github.token", "GITHUB_TOKEN"):
+            with self.subTest(text=text):
+                self.assertNotIn(text, self.verify_job)
+                # Nor by inheriting one from the workflow.
+                self.assertNotIn(text, self.before_jobs)
+        self.assertEqual(self.verify_job.count("actions/checkout@"), 1)
+        self.assertIn("persist-credentials: false", self.verify_job)
+        self.assertIn("    permissions:\n      contents: read\n    steps:", self.verify_job)
+
+    def test_patch_job_runs_only_the_patch_stage(self):
+        self.assertIn("fix_validity.py patch", self.patch_job)
+        self.assertNotIn("fix_validity.py verify", self.patch_job)
+        self.assertIn("needs: patch", self.verify_job)
+
+    def test_runs_only_by_hand_and_with_a_timeout_per_job(self):
+        self.assertIn("\non:\n  workflow_dispatch:\n    inputs:\n", self.before_jobs)
+        for trigger in ("push:", "pull_request", "schedule:", "workflow_run", "workflow_call"):
+            self.assertNotIn(trigger, self.before_jobs)
+        for job in (self.patch_job, self.verify_job):
+            self.assertIn("    timeout-minutes: ", job)
+
+
 if __name__ == "__main__":
     unittest.main()

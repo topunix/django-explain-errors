@@ -1,0 +1,111 @@
+name: Fix validity
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: "ID of the Evals run whose eval-results artifact to use (digits)"
+        type: string
+        required: true
+      patcher_model:
+        description: "Patch-writer model (EVAL_PATCHER_MODEL). Empty uses the generator default, gpt-6-luna."
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  # Has the API key, so it never applies or runs a patch.
+  patch:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      actions: read  # to download another run's artifact
+    steps:
+      - name: Check run_id
+        env:
+          RUN_ID: ${{ inputs.run_id }}
+        run: |
+          if ! [[ "$RUN_ID" =~ ^[0-9]+$ ]]; then
+            echo "::error::run_id must be digits only, got '$RUN_ID'"
+            exit 1
+          fi
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: setup.py
+      - name: Install package
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e .
+      - name: Download the Evals results
+        uses: actions/download-artifact@v8
+        with:
+          name: eval-results
+          run-id: ${{ inputs.run_id }}
+          github-token: ${{ github.token }}
+          path: fix-validity/source
+      - name: Write patches
+        env:
+          EVAL_PATCHER_MODEL: ${{ inputs.patcher_model }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+        run: |
+          OPENAI_API_KEY=$(printf '%s' "$OPENAI_API_KEY" | tr -cd 'A-Za-z0-9_-')
+          export OPENAI_API_KEY
+          files=(fix-validity/source/*.json)
+          if [ "${#files[@]}" -ne 1 ] || [ ! -f "${files[0]}" ]; then
+            echo "::error::expected one results file in the artifact, got: ${files[*]}"
+            exit 1
+          fi
+          python evals/fix_validity.py patch --results "${files[0]}" --out fix-validity/patches.json
+      - name: Upload patches
+        uses: actions/upload-artifact@v7
+        with:
+          name: fix-validity-patches
+          path: fix-validity/patches.json
+          if-no-files-found: error
+          retention-days: 90
+
+  # Runs code a model wrote, so it is given no credential of any kind.
+  verify:
+    needs: patch
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      # No pip cache: it would be saved after the patched apps ran, and a
+      # workflow that does have credentials could then restore it.
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Install package
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e .
+      - name: Download patches
+        uses: actions/download-artifact@v8
+        with:
+          name: fix-validity-patches
+          path: fix-validity
+      - name: Verify patches
+        run: |
+          set -o pipefail
+          python evals/fix_validity.py verify --patches fix-validity/patches.json \
+            --out fix-validity/results.json | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Upload results
+        uses: actions/upload-artifact@v7
+        with:
+          name: fix-validity-results
+          path: fix-validity/results.json
+          if-no-files-found: error
+          retention-days: 90
