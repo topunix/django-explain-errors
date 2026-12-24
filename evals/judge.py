@@ -248,12 +248,12 @@ def _require_content(response, attempts):
     content = choice.message.content
     if content and content.strip():
         return content
-    message = f"judge returned no content after {attempts} attempts"
     finish_reason = getattr(choice, "finish_reason", None)
     if finish_reason == "length":
         raise JudgeParseError(
             f"judge hit the output cap with no content (JUDGE_MAX_TOKENS={JUDGE_MAX_TOKENS})"
         )
+    message = f"judge returned no content after {attempts} attempts"
     if finish_reason:
         message += f" (last finish_reason: {finish_reason})"
     raise JudgeEmptyReplyError(message)
