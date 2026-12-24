@@ -253,12 +253,13 @@ class OracleRunnerTest(unittest.TestCase):
                 self.assertFalse(passed)
                 self.assertIn("crashed with exit code 0", reason)
 
-    def test_subprocess_has_no_credentials_and_no_explain_errors_middleware(self):
+    def test_subprocess_has_no_ambient_variables_and_no_explain_errors_middleware(self):
         ambient = {
             "OPENAI_API_KEY": "x",
             "ORACLE_TEST_token": "x",
             "ORACLE_TEST_SECRET_VALUE": "x",
             "ORACLE_TEST_PLAIN": "x",
+            "DATABASE_URL": "x",
         }
         code = (
             "    import os\n"
@@ -269,7 +270,17 @@ class OracleRunnerTest(unittest.TestCase):
         with patch.dict(os.environ, ambient):
             passed, reason = self._run_with_view_code(code)
         self.assertFalse(passed)
-        self.assertIn("RuntimeError: env=['ORACLE_TEST_PLAIN'] middleware=[]", reason)
+        self.assertIn("RuntimeError: env=[] middleware=[]", reason)
+
+    def test_home_and_temp_directory_are_the_runs_own(self):
+        passed, reason = self._run_with_view_code(
+            "    import os, sys, tempfile\n"
+            "    run_dir = os.path.dirname(sys.argv[3])\n"
+            '    dirs = [os.environ["HOME"], tempfile.gettempdir()]\n'
+            '    raise RuntimeError(f"own={[path == run_dir for path in dirs]}")\n'
+        )
+        self.assertFalse(passed)
+        self.assertIn("RuntimeError: own=[True, True]", reason)
 
     def test_real_fixture_app_is_byte_identical_after_a_run(self):
         before = _fixture_app_files()

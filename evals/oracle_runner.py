@@ -8,11 +8,13 @@ evals/fixture_app/ is only ever read.
 
 A subprocess, because Django populates its app registry once per process and
 every patched copy needs its own. No API is called: the explain_errors
-middleware is removed and the subprocess gets no credentials.
+middleware is removed and the subprocess inherits only the environment
+variables in ENV_ALLOWLIST.
 """
 import json
 import os
 import shutil
+import site
 import subprocess
 import sys
 import tempfile
@@ -24,7 +26,17 @@ REPO_ROOT = EVALS_DIR.parent
 FIXTURE_APP_DIR = EVALS_DIR / "fixture_app"
 
 TIMEOUT_SECONDS = 30
-SECRET_NAME_PARTS = ("KEY", "TOKEN", "SECRET")
+
+# The only variables the subprocess inherits, each only if it is set. Nothing
+# else in the parent's environment reaches the patched app.
+ENV_ALLOWLIST = (
+    "PATH",
+    "LD_LIBRARY_PATH",  # a shared-library Python build may not start without it
+    "LANG",
+    "LC_ALL",
+    "LC_CTYPE",
+    "SYSTEMROOT",  # Windows
+)
 
 OracleResult = namedtuple("OracleResult", ["passed", "reason"])
 
@@ -84,7 +96,7 @@ def run_oracle(name, edits=(), timeout=TIMEOUT_SECONDS):
                         name, str(app_dir), str(result_path),
                     ],
                     cwd=str(work_dir),
-                    env=_child_env(),
+                    env=_child_env(work_dir),
                     stdin=subprocess.DEVNULL,
                     stdout=output,
                     stderr=subprocess.STDOUT,
@@ -104,17 +116,17 @@ def run_oracle(name, edits=(), timeout=TIMEOUT_SECONDS):
         return OracleResult(passed, reason)
 
 
-def _child_env():
-    env = {
-        name: value
-        for name, value in os.environ.items()
-        if not any(part in name.upper() for part in SECRET_NAME_PARTS)
-    }
+def _child_env(work_dir):
+    env = {name: os.environ[name] for name in ENV_ALLOWLIST if name in os.environ}
+    for name in ("HOME", "TMPDIR", "TEMP", "TMP"):
+        env[name] = str(work_dir)
+    # HOME also locates the user site directory, which is where Django is
+    # after a `pip install --user`.
+    env["PYTHONUSERBASE"] = site.getuserbase()
     # The subprocess starts in the temporary directory, not the repo root, so
     # that nothing resolved from the working directory (such as a .env file)
     # comes from the repo.
-    paths = [str(REPO_ROOT), env.get("PYTHONPATH")]
-    env["PYTHONPATH"] = os.pathsep.join(path for path in paths if path)
+    env["PYTHONPATH"] = str(REPO_ROOT)
     env["DJANGO_SETTINGS_MODULE"] = "settings"
     return env
 
