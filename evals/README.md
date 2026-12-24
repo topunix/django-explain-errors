@@ -159,8 +159,8 @@ is nondeterministic.
 
 Judge calls that hit a rate limit (429), a timeout, a dropped connection,
 or a 5xx, and calls that succeed but return no content (none, or only
-whitespace), are retried with exponential backoff and jitter, up to 5 calls
-in total across all of these. A comparison that exhausts its retries is
+whitespace) without hitting the output cap, are retried with exponential
+backoff and jitter, up to 5 calls in total across all of these. A comparison that exhausts its retries is
 recorded as a judge failure; when the last reply was empty, the error says
 the judge returned no content, with the number of attempts and the last
 `finish_reason` if there was one. A comparison's judge token counts are the
@@ -173,9 +173,9 @@ Each judge call caps output at `JUDGE_MAX_TOKENS` (32000, in
 `evals/judge.py`). Without a cap the provider reserves credit for the judge
 model's full output allowance on every in-flight call, which at the default
 concurrency can fail with HTTP 402 on a small balance. Observed judge
-replies reach about 12k completion tokens; a reply truncated at the cap is
-recorded as a judge failure, and one that hits the cap with no content at all
-is retried like any other empty reply.
+replies reach about 12k completion tokens; a reply that hits the cap is
+recorded as a judge failure without a retry, whether or not it has any
+content.
 
 ### `--seed N`
 

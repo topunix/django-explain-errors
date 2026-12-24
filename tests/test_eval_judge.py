@@ -613,7 +613,7 @@ class CompareEmptyReplyTest(unittest.TestCase):
         self.assertEqual(first, second)
 
     def test_empty_on_every_attempt_is_a_judge_failure(self):
-        client = _scripted_client(*[_reply(None, finish_reason="length")] * 3)
+        client = _scripted_client(*[_reply(None, finish_reason="stop")] * 3)
 
         result = self._compare(client, max_attempts=3)
 
@@ -622,7 +622,7 @@ class CompareEmptyReplyTest(unittest.TestCase):
         self.assertEqual(client.chat.completions.create.call_count, 3)
         self.assertEqual(
             result["error"],
-            "judge returned no content after 3 attempts (last finish_reason: length)",
+            "judge returned no content after 3 attempts (last finish_reason: stop)",
         )
 
     def test_error_omits_a_missing_finish_reason(self):
@@ -631,6 +631,46 @@ class CompareEmptyReplyTest(unittest.TestCase):
         result = self._compare(client, max_attempts=2)
 
         self.assertEqual(result["error"], "judge returned no content after 2 attempts")
+
+    def test_empty_reply_at_the_output_cap_is_not_retried(self):
+        from evals.judge import JUDGE_MAX_TOKENS
+
+        client = _scripted_client(_reply(None, finish_reason="length"), _reply(VALID_RESPONSE))
+
+        result = self._compare(client, sleep=lambda s: self.fail("must not sleep"))
+
+        self.assertTrue(result["judge_failure"])
+        self.assertEqual(result["retries"], 0)
+        self.assertEqual(client.chat.completions.create.call_count, 1)
+        self.assertEqual(
+            result["error"],
+            f"judge hit the output cap with no content (JUDGE_MAX_TOKENS={JUDGE_MAX_TOKENS})",
+        )
+
+    def test_output_cap_after_an_empty_reply_stops_the_retries(self):
+        client = _scripted_client(
+            _reply(None, 100, 20),
+            _reply("  ", 101, 30, finish_reason="length"),
+            _reply(VALID_RESPONSE),
+        )
+
+        result = self._compare(client)
+
+        self.assertTrue(result["judge_failure"])
+        self.assertEqual(result["retries"], 1)
+        self.assertEqual(client.chat.completions.create.call_count, 2)
+        self.assertEqual(result["prompt_tokens"], 201)
+        self.assertEqual(result["completion_tokens"], 50)
+
+    def test_malformed_reply_after_an_empty_one_is_not_retried(self):
+        client = _scripted_client(_reply(None), _reply("not json"), _reply(VALID_RESPONSE))
+
+        result = self._compare(client)
+
+        self.assertTrue(result["judge_failure"])
+        self.assertIn("not valid JSON", result["error"])
+        self.assertEqual(result["retries"], 1)
+        self.assertEqual(client.chat.completions.create.call_count, 2)
 
     def test_rate_limit_and_empty_reply_share_the_attempt_budget(self):
         import openai

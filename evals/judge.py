@@ -152,8 +152,8 @@ class JudgeParseError(Exception):
 
 
 class JudgeEmptyReplyError(Exception):
-    """Raised when the judge call succeeds but returns no content. A provider
-    fault rather than a judgment, so it is retried.
+    """Raised when the judge call succeeds but returns no content, short of the
+    output cap. A provider fault rather than a judgment, so it is retried.
     """
 
 
@@ -188,9 +188,9 @@ def get_judge_model():
 
 
 # Retry policy for transient API errors and empty replies (not for malformed
-# responses, which stay judge failures: a retry would just roll the
-# nondeterministic judge again). Exponential backoff with full jitter, capped
-# attempts.
+# responses or replies that hit the output cap, which stay judge failures: a
+# retry would just roll the nondeterministic judge again). Exponential backoff
+# with full jitter, capped attempts.
 MAX_ATTEMPTS = 5
 BACKOFF_BASE_SECONDS = 1.0
 BACKOFF_MAX_SECONDS = 30.0
@@ -200,9 +200,8 @@ BACKOFF_MAX_SECONDS = 30.0
 # in-flight request, and at the default judge concurrency that reservation
 # alone can trigger HTTP 402 on a small balance. Observed judge replies
 # reach about 12k completion tokens (longest 11,974 in the first full
-# baseline run); a reply truncated at the cap fails to parse (or, with no
-# content at all, is retried as an empty reply), so the cap leaves roughly
-# 2.7x headroom.
+# baseline run); a reply that hits the cap becomes a judge failure, with or
+# without content, so the cap leaves roughly 2.7x headroom.
 JUDGE_MAX_TOKENS = 32000
 
 # Jitter must never touch the position rng passed to `compare`: drawing from
@@ -213,8 +212,8 @@ _jitter_rng = random.Random()
 
 def _is_retryable(exc):
     """Empty replies, rate limits, timeouts, dropped connections, and 5xx.
-    Anything else (bad key, bad request, malformed response) fails
-    immediately.
+    Anything else (bad key, bad request, malformed response, output cap hit)
+    fails immediately.
     """
     import openai
 
@@ -242,13 +241,19 @@ def _add_usage(tokens, usage):
 
 
 def _require_content(response, attempts):
-    """Return the reply's text, or raise JudgeEmptyReplyError if it has none."""
+    """Return the reply's text. A reply with none raises JudgeEmptyReplyError,
+    or JudgeParseError (not retried) if it hit the output cap.
+    """
     choice = response.choices[0]
     content = choice.message.content
     if content and content.strip():
         return content
     message = f"judge returned no content after {attempts} attempts"
     finish_reason = getattr(choice, "finish_reason", None)
+    if finish_reason == "length":
+        raise JudgeParseError(
+            f"judge hit the output cap with no content (JUDGE_MAX_TOKENS={JUDGE_MAX_TOKENS})"
+        )
     if finish_reason:
         message += f" (last finish_reason: {finish_reason})"
     raise JudgeEmptyReplyError(message)
@@ -411,9 +416,9 @@ def compare(
     caller (evals/run.py draws every position up front, in order, so that
     concurrent judging can't change them); otherwise it is drawn from `rng`.
     Transient API errors and empty replies are retried up to `max_attempts`
-    calls in total; the retries spent land in the result's `retries`, and the
-    tokens of every attempt that reported usage are summed, success or
-    failure.
+    calls in total, except an empty reply that hit the output cap; the retries
+    spent land in the result's `retries`, and the tokens of every attempt that
+    reported usage are summed, success or failure.
 
     `source_text` (see format_source_section) is the same for both sides of
     this comparison -- it exists so the judge can verify a specific claim
