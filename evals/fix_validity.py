@@ -127,7 +127,14 @@ PATCHER_TIMEOUT_SECONDS = 120
 
 EDIT_KEYS = ("path", "old", "new")
 
-ARMS = ("rag_on", "rag_off", "control")
+# {label: (arm, mode)}, in the order the report shows them.
+REPORT_ROWS = {
+    "rag_on adapted": ("rag_on", "adapted"),
+    "rag_on literal": ("rag_on", "literal"),
+    "rag_off adapted": ("rag_off", "adapted"),
+    "rag_off literal": ("rag_off", "literal"),
+    "control": ("control", "adapted"),  # the judge never sees this one
+}
 
 # Items the harness failed on, not the explanation. Each status is counted in a
 # column of its own and in nothing else.
@@ -453,30 +460,34 @@ def build_report(items):
     """Raw counts for the report. Items with one of EXCLUDED_STATUSES are
     counted under that status and nowhere else.
     """
-    answered = _answered(items)
+    rows = {
+        label: [item for item in items if (item["arm"], item["mode"]) == row]
+        for label, row in REPORT_ROWS.items()
+    }
+    answered = {label: _answered(row_items) for label, row_items in rows.items()}
     fixtures = {}
     for name in FIXTURES_BY_NAME:
-        of_fixture = [item for item in answered if item["fixture"] == name]
-        if of_fixture:
-            fixtures[name] = {
-                "weak_oracle": name in WEAK_ORACLES,
-                **{arm: _verified_of([i for i in of_fixture if i["arm"] == arm]) for arm in ARMS},
-            }
+        counts = {
+            label: _verified_of([item for item in row_items if item["fixture"] == name])
+            for label, row_items in answered.items()
+        }
+        if any(count["attempted"] for count in counts.values()):
+            fixtures[name] = {"weak_oracle": name in WEAK_ORACLES, **counts}
     return {
         "arms": {
-            arm: {
-                group: _tally_arm(
-                    arm,
-                    [i for i in items if i["arm"] == arm and group in (i["group"], "all")],
+            label: {
+                group: _tally_row(
+                    label, [item for item in row_items if group in (item["group"], "all")]
                 )
                 for group in ("A", "B", "all")
             }
-            for arm in ARMS
+            for label, row_items in rows.items()
         },
         "fixtures": fixtures,
         "judge_vs_oracle": {
-            arm: _judge_vs_oracle([item for item in answered if item["arm"] == arm])
-            for arm in ("rag_on", "rag_off")
+            label: _judge_vs_oracle(row_items)
+            for label, row_items in answered.items()
+            if label != "control"
         },
     }
 
@@ -497,15 +508,15 @@ def _verified_of(items):
     return {"verified": sum(map(_is_verified, items)), "attempted": len(items)}
 
 
-def _tally_arm(arm, items):
+def _tally_row(label, items):
     answered = _answered(items)
     applied = [item for item in answered if item["status"] == "patch_applied"]
     explained = Counter(item["judge_identifies_cause"] for item in answered)
     return {
         "explanations": len(answered),
         # None: the judge never sees the control arm.
-        "explained": None if arm == "control" else explained[True],
-        "explained_unknown": None if arm == "control" else explained[None],
+        "explained": None if label == "control" else explained[True],
+        "explained_unknown": None if label == "control" else explained[None],
         "fix_proposed": sum(item["status"] != "no_fix_proposed" for item in answered),
         "patch_applied": len(applied),
         "does_not_parse": sum(map(_does_not_parse, applied)),
@@ -517,14 +528,18 @@ def _tally_arm(arm, items):
 
 
 def _judge_vs_oracle(items):
-    """The judge's fix_would_work against the oracle. An explanation that led
-    to no applied patch counts as not verified.
+    """The judge's fix_would_work against the oracle, for the items that have
+    both: an applied patch and an answer from the judge. The rest are counted
+    as left out.
     """
-    counts = Counter((item["judge_fix_would_work"], _is_verified(item)) for item in items)
+    applied = [item for item in items if item["status"] == "patch_applied"]
+    counts = Counter((item["judge_fix_would_work"], _is_verified(item)) for item in applied)
     return {
+        "explanations": len(items),
         "judge_yes": {"verified": counts[True, True], "not_verified": counts[True, False]},
         "judge_no": {"verified": counts[False, True], "not_verified": counts[False, False]},
-        "judge_unknown": counts[None, True] + counts[None, False],
+        "left_out_no_applied_patch": len(items) - len(applied),
+        "left_out_no_judge_answer": counts[None, True] + counts[None, False],
     }
 
 
@@ -554,15 +569,16 @@ def _format_arms(results, arms):
         f"of {generation['calls']}",
         "",
         "Raw counts. `Explained` is the judge's `identifies_cause` and is provisional: the "
-        "judge is not calibrated. An excluded item is counted in its own column only: the patch "
-        "writer failed on it, or its patch edits text that was redacted.",
+        "judge is not calibrated. An adapted patch may fit the explanation's code to the project; "
+        "a literal one uses it exactly as written. An excluded item is counted in its own column "
+        "only: the patch writer failed on it, or its patch edits text that was redacted.",
         "",
-        "| Arm | Group | Explanations | Explained (provisional) | Fix proposed | Patch applied "
-        "| Does not parse | Verified | Patcher failed (excluded) "
+        "| Arm and mode | Group | Explanations | Explained (provisional) | Fix proposed "
+        "| Patch applied | Does not parse | Verified | Patcher failed (excluded) "
         "| Blocked by redaction (excluded) |",
         "|---|---|---|---|---|---|---|---|---|---|",
     ]
-    for arm, groups in arms.items():
+    for label, groups in arms.items():
         for group, row in groups.items():
             explained = "n/a"
             if row["explained"] is not None:
@@ -572,7 +588,7 @@ def _format_arms(results, arms):
                 does_not_parse = f"{does_not_parse} ({row['does_not_parse_unknown']} unknown)"
             lines.append(
                 _table_row(
-                    arm,
+                    label,
                     group,
                     row["explanations"],
                     explained,
@@ -590,17 +606,17 @@ def _format_fixtures(fixtures):
     lines = [
         "### Verified out of attempted, per fixture",
         "",
-        _table_row("Fixture", *ARMS),
-        "|---" * (1 + len(ARMS)) + "|",
+        _table_row("Fixture", *REPORT_ROWS),
+        "|---" * (1 + len(REPORT_ROWS)) + "|",
     ]
     for name, row in fixtures.items():
         weak = " (weak oracle)" if row["weak_oracle"] else ""
-        cells = [f"{row[arm]['verified']} of {row[arm]['attempted']}" for arm in ARMS]
+        cells = [f"{row[label]['verified']} of {row[label]['attempted']}" for label in REPORT_ROWS]
         lines.append(_table_row(f"`{name}`{weak}", *cells))
     lines += [
         "",
-        "Attempted counts every explanation the patch writer answered. A weak oracle also "
-        "passes a fix that swallows the exception and returns some text.",
+        "Attempted counts every explanation except the excluded ones. A weak oracle also passes "
+        "a fix that swallows the exception and returns some text.",
     ]
     return lines
 
@@ -609,17 +625,25 @@ def _format_judge_vs_oracle(tables):
     lines = [
         "### Judge versus oracle",
         "",
-        "The judge's `fix_would_work` against the oracle. A disagreement can come from the "
-        "patch writer as well as from the judge.",
-        "",
-        "| Arm | Judge says | Verified | Not verified |",
-        "|---|---|---|---|",
+        "The judge's `fix_would_work` against the oracle, where the oracle ran. A disagreement "
+        "can come from the patch writer as well as from the judge.",
     ]
-    for arm, table in tables.items():
+    for label, table in tables.items():
+        no_patch, no_answer = table["left_out_no_applied_patch"], table["left_out_no_judge_answer"]
+        lines += [
+            "",
+            f"#### {label}",
+            "",
+            "| Judge says | Verified | Not verified |",
+            "|---|---|---|",
+        ]
         for answer, row in (("would work", table["judge_yes"]), ("would not", table["judge_no"])):
-            lines.append(_table_row(arm, answer, row["verified"], row["not_verified"]))
-    unknown = ", ".join(f"{arm} {table['judge_unknown']}" for arm, table in tables.items())
-    lines += ["", f"Not in the table, because the judge gave no answer: {unknown}."]
+            lines.append(_table_row(answer, row["verified"], row["not_verified"]))
+        lines += [
+            "",
+            f"Left out: {no_patch + no_answer} of {table['explanations']} explanations "
+            f"({no_patch} with no applied patch, {no_answer} with no answer from the judge).",
+        ]
     return lines
 
 

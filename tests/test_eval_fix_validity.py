@@ -715,6 +715,30 @@ class VerifyPatchesTest(unittest.TestCase):
         verified = verify_patches(_patches(items))["items"]
         self.assertEqual([item["mode"] for item in verified], ["adapted", "literal"])
 
+    def test_old_results_file_loads_as_adapted(self):
+        """What the first version of the verify stage wrote: no modes, no
+        `parses`, and a report of another shape, which is built anew.
+        """
+        items = [
+            _item(status="patch_applied", verified=True, reason="ok"),
+            _item(status="patch_failed", reason="no match"),
+        ]
+        for item in items:
+            del item["mode"]
+        old = _patches(items, patcher_prompt_sha256="0" * 64, report={"arms": {"rag_on": {}}})
+        with patch("evals.fix_validity.run_oracle") as run_oracle:
+            results = verify_patches(old)
+        run_oracle.assert_not_called()
+        self.assertEqual(results["items"], [{"mode": "adapted", **item} for item in items])
+        lines = format_report(results).splitlines()
+        self.assertIn(
+            "| rag_on adapted | all | 2 | 0 (2 unknown) | 2 | 1 | 0 (1 unknown) | 1 | 0 | 0 |",
+            lines,
+        )
+        self.assertIn(
+            "| rag_on literal | all | 0 | 0 (0 unknown) | 0 | 0 | 0 | 0 | 0 | 0 |", lines
+        )
+
     def test_other_fixture_app_refuses_to_run(self):
         with patch("evals.fix_validity.run_oracle") as run_oracle:
             with self.assertRaisesRegex(SystemExit, "another version of evals/fixture_app/"):
@@ -739,6 +763,15 @@ class ReportTest(unittest.TestCase):
         _item(status="patcher_failed", explained=True, would_work=True),
         _item(status="blocked_by_redaction", explained=True, would_work=True),
         _item("import_typo", status="patch_failed", explained=True, would_work=False),
+        # The same explanation as the first item, carried out literally.
+        _item(
+            status="patch_applied",
+            verified=False,
+            explained=True,
+            would_work=True,
+            mode="literal",
+            parses={},
+        ),
         # Written before `parses` was recorded.
         _item("missing_profile", "rag_off", "patch_applied", True, False, verified=True),
         _item(arm="control", status="no_fix_proposed"),
@@ -748,7 +781,7 @@ class ReportTest(unittest.TestCase):
     def setUp(self):
         self.report = build_report(self.ITEMS)
 
-    def test_counts_per_arm_and_group(self):
+    def test_counts_per_arm_mode_and_group(self):
         def row(explanations, explained, unknown, proposed, applied, verified, **others):
             return {
                 "explanations": explanations,
@@ -768,16 +801,22 @@ class ReportTest(unittest.TestCase):
         self.assertEqual(
             self.report["arms"],
             {
-                "rag_on": {
+                "rag_on adapted": {
                     "A": row(4, 2, 1, 3, 3, 2, **excluded, does_not_parse=1),
                     "B": row(1, 1, 0, 1, 0, 0),
                     "all": row(5, 3, 1, 4, 3, 2, **excluded, does_not_parse=1),
                 },
-                "rag_off": {
+                "rag_on literal": {
+                    "A": row(1, 1, 0, 1, 1, 0),
+                    "B": row(0, 0, 0, 0, 0, 0),
+                    "all": row(1, 1, 0, 1, 1, 0),
+                },
+                "rag_off adapted": {
                     "A": row(1, 1, 0, 1, 1, 1, does_not_parse_unknown=1),
                     "B": row(0, 0, 0, 0, 0, 0),
                     "all": row(1, 1, 0, 1, 1, 1, does_not_parse_unknown=1),
                 },
+                "rag_off literal": {group: row(0, 0, 0, 0, 0, 0) for group in ("A", "B", "all")},
                 "control": {
                     "A": row(2, None, None, 1, 1, 0),
                     "B": row(0, None, None, 0, 0, 0),
@@ -793,8 +832,10 @@ class ReportTest(unittest.TestCase):
             fixtures["bad_lookup"],
             {
                 "weak_oracle": False,
-                "rag_on": {"verified": 2, "attempted": 4},
-                "rag_off": {"verified": 0, "attempted": 0},
+                "rag_on adapted": {"verified": 2, "attempted": 4},
+                "rag_on literal": {"verified": 0, "attempted": 1},
+                "rag_off adapted": {"verified": 0, "attempted": 0},
+                "rag_off literal": {"verified": 0, "attempted": 0},
                 "control": {"verified": 0, "attempted": 2},
             },
         )
@@ -803,34 +844,43 @@ class ReportTest(unittest.TestCase):
             set(WEAK_ORACLES), {"none_attribute", "missing_profile", "missing_post_key"}
         )
 
-    def test_judge_versus_oracle(self):
+    def test_judge_versus_oracle_counts_only_items_the_oracle_ran_on(self):
+        def table(yes, no, explanations, no_patch=0, no_answer=0):
+            return {
+                "explanations": explanations,
+                "judge_yes": dict(zip(("verified", "not_verified"), yes)),
+                "judge_no": dict(zip(("verified", "not_verified"), no)),
+                "left_out_no_applied_patch": no_patch,
+                "left_out_no_judge_answer": no_answer,
+            }
+
         self.assertEqual(
             self.report["judge_vs_oracle"],
             {
-                "rag_on": {
-                    "judge_yes": {"verified": 1, "not_verified": 1},
-                    "judge_no": {"verified": 0, "not_verified": 2},
-                    "judge_unknown": 1,
-                },
-                "rag_off": {
-                    "judge_yes": {"verified": 0, "not_verified": 0},
-                    "judge_no": {"verified": 1, "not_verified": 0},
-                    "judge_unknown": 0,
-                },
+                "rag_on adapted": table((1, 1), (0, 0), 5, no_patch=2, no_answer=1),
+                "rag_on literal": table((0, 1), (0, 0), 1),
+                "rag_off adapted": table((0, 0), (1, 0), 1),
+                "rag_off literal": table((0, 0), (0, 0), 0),
             },
         )
 
     def test_printed_report_carries_the_counts_and_the_caveats(self):
         text = format_report({**_patches(self.ITEMS), "report": self.report})
         for line in (
-            "| rag_on | A | 4 | 2 (1 unknown) | 3 | 3 | 1 | 2 | 1 | 1 |",
-            "| rag_off | A | 1 | 1 (0 unknown) | 1 | 1 | 0 (1 unknown) | 1 | 0 | 0 |",
+            "| rag_on adapted | A | 4 | 2 (1 unknown) | 3 | 3 | 1 | 2 | 1 | 1 |",
+            "| rag_on literal | A | 1 | 1 (0 unknown) | 1 | 1 | 0 | 0 | 0 | 0 |",
+            "| rag_off adapted | A | 1 | 1 (0 unknown) | 1 | 1 | 0 (1 unknown) | 1 | 0 | 0 |",
             "| control | A | 2 | n/a | 1 | 1 | 0 | 0 | 0 | 0 |",
-            "| `bad_lookup` | 2 of 4 | 0 of 0 | 0 of 2 |",
-            "| `missing_profile` (weak oracle) | 0 of 0 | 1 of 1 | 0 of 0 |",
-            "| rag_on | would work | 1 | 1 |",
-            "| rag_on | would not | 0 | 2 |",
-            "Not in the table, because the judge gave no answer: rag_on 1, rag_off 0.",
+            "| Fixture | rag_on adapted | rag_on literal | rag_off adapted | rag_off literal "
+            "| control |",
+            "| `bad_lookup` | 2 of 4 | 0 of 1 | 0 of 0 | 0 of 0 | 0 of 2 |",
+            "| `missing_profile` (weak oracle) | 0 of 0 | 0 of 0 | 1 of 1 | 0 of 0 | 0 of 0 |",
+            "#### rag_on adapted",
+            "| would work | 1 | 1 |",
+            "| would not | 0 | 0 |",
+            "Left out: 3 of 5 explanations (2 with no applied patch, 1 with no answer from the "
+            "judge).",
+            "#### rag_off literal",
         ):
             self.assertIn(line, text.splitlines())
         self.assertIn("provisional: the judge is not calibrated", text)
@@ -899,8 +949,9 @@ class EndToEndTest(unittest.TestCase):
             },
         )
         arms = verified["report"]["arms"]
-        self.assertEqual(arms["rag_on"]["all"]["verified"], 4)
-        self.assertEqual(arms["rag_on"]["all"]["explained_unknown"], 2)
+        for mode in ("adapted", "literal"):
+            self.assertEqual(arms[f"rag_on {mode}"]["all"]["verified"], 2)
+            self.assertEqual(arms[f"rag_on {mode}"]["all"]["explained_unknown"], 1)
         self.assertEqual(arms["control"]["all"]["fix_proposed"], 0)
         # Nothing but the report, which the workflow copies to its summary.
         self.assertEqual(printed, format_report(verified) + "\n")

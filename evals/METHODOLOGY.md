@@ -236,8 +236,9 @@ Known limits:
 
 `fix_validity.py` takes a results file from `run.py`, turns each explanation
 into a patch, applies the patch to a copy of the fixture app and runs that
-fixture's oracle. It reports raw counts per arm: explained, fix proposed,
-patch applied, verified. How to run it is in README.md.
+fixture's oracle. It reports raw counts per arm and mode: explained, fix
+proposed, patch applied, does not parse, verified. How to run it is in
+README.md.
 
 The two stages are separate so that the one with the API key never runs code a
 model wrote, and the one that runs such code needs no key.
@@ -319,7 +320,9 @@ be credited with what they verify beyond that.
 
 **The counts.**
 
-- "Explanations" is every item of the arm that the patch writer answered. It is
+- There is one row per arm and mode. The two modes of an arm carry out the same
+  explanations, so their rows must not be added together.
+- "Explanations" is every item of the row except the excluded ones. It is
   also "attempted" in the per-fixture table, so an explanation that led to no
   fix, or to a patch that did not apply, counts as attempted and not verified.
 - "Does not parse" is the applied patches that left an edited `.py` file with a
@@ -333,9 +336,12 @@ be credited with what they verify beyond that.
   comparison, copied from the source results file. It is unknown when the
   comparison was skipped or was a judge failure, and does not apply to the
   control arm. It is provisional: the judge is not calibrated.
-- The judge-versus-oracle table sets the judge's `fix_would_work` against
-  `verified`, over the same items. A disagreement can come from the patch
-  writer as well as from the judge.
+- The judge-versus-oracle tables, one per arm and mode, set the judge's
+  `fix_would_work` against `verified`. They count only items where the oracle
+  ran: an explanation that led to no applied patch says nothing about whether
+  the judge was right. Below each table is how many of the row's explanations
+  it leaves out, and why. A disagreement can come from the patch writer as well
+  as from the judge.
 
 **Limits.**
 

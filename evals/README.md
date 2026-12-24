@@ -267,6 +267,24 @@ python evals/fix_validity.py verify \
 The oracle runner is not a sandbox (see its limits in METHODOLOGY.md), so
 prefer the workflow, or a container, when that matters.
 
+The report has a row for each arm and mode: `rag_on adapted`, `rag_on literal`,
+`rag_off adapted`, `rag_off literal` and `control`. It has three parts, all raw
+counts:
+
+- **Fix validity**: per row and fixture group, how many explanations got a
+  patch, how many patches applied, how many left a Python file that does not
+  parse, and how many were verified. The last two columns count items that are
+  excluded from everything else: the patch writer failed, or the patch edits
+  text that was redacted from the source it was shown.
+- **Verified out of attempted, per fixture**: one column per row above.
+- **Judge versus oracle**: one table per row except `control`, over the items
+  whose patch applied, with the number of items left out below it.
+
+Compare `adapted` with `literal` to see how much the patch writer corrected.
+`verify` also accepts a file from before there were two modes and counts its
+items as `adapted`. Given an old results file instead of a patches file, it
+prints the new report without running the patches again.
+
 Use a results file made with the current fixture app. The pipeline records the
 results file's git SHA but cannot tell whether the app has changed since.
 
