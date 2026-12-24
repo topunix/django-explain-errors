@@ -13,6 +13,7 @@ variables in ENV_ALLOWLIST.
 """
 import contextlib
 import glob
+import hashlib
 import json
 import os
 import secrets
@@ -24,11 +25,15 @@ import sys
 import tempfile
 import time
 from collections import namedtuple
+from fnmatch import fnmatch
 from pathlib import Path
 
 EVALS_DIR = Path(__file__).resolve().parent
 REPO_ROOT = EVALS_DIR.parent
 FIXTURE_APP_DIR = EVALS_DIR / "fixture_app"
+
+# What running the harness leaves in the fixture app: not part of its source.
+GENERATED_PATTERNS = ("__pycache__", "*.sqlite3", ".eval_rag_index.db*")
 
 TIMEOUT_SECONDS = 30
 KILL_SECONDS = 5
@@ -49,6 +54,32 @@ OracleResult = namedtuple("OracleResult", ["passed", "reason"])
 
 class EditError(ValueError):
     """An edit cannot be applied as written."""
+
+
+def fixture_app_sources():
+    """{path: content} for the fixture app's own files, without generated
+    ones. Paths are relative to the app's root; contents are bytes.
+    """
+    sources = {}
+    for path in sorted(FIXTURE_APP_DIR.rglob("*")):
+        relative = path.relative_to(FIXTURE_APP_DIR)
+        generated = any(
+            fnmatch(part, pattern) for part in relative.parts for pattern in GENERATED_PATTERNS
+        )
+        if path.is_file() and not generated:
+            sources[relative.as_posix()] = path.read_bytes()
+    return sources
+
+
+def fixture_app_digest():
+    """A sha256 over the paths and contents of `fixture_app_sources`, the same
+    whichever line endings git checked out.
+    """
+    digest = hashlib.sha256()
+    for path, content in fixture_app_sources().items():
+        digest.update(path.encode("utf-8") + b"\0")
+        digest.update(content.replace(b"\r\n", b"\n") + b"\0")
+    return digest.hexdigest()
 
 
 def apply_edits(app_dir, edits):
@@ -86,7 +117,7 @@ def run_oracle(name, edits=(), timeout=TIMEOUT_SECONDS):
         shutil.copytree(
             FIXTURE_APP_DIR,
             app_dir,
-            ignore=shutil.ignore_patterns("__pycache__", "*.sqlite3", ".eval_rag_index.db*"),
+            ignore=shutil.ignore_patterns(*GENERATED_PATTERNS),
         )
         apply_edits(app_dir, edits)
 
