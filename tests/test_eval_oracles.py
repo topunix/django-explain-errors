@@ -25,6 +25,7 @@ from evals.oracle_runner import (
     TIMEOUT_SECONDS,
     EditError,
     apply_edits,
+    check_syntax,
     fixture_app_digest,
     fixture_app_sources,
     run_oracle,
@@ -268,6 +269,40 @@ class ApplyEditsTest(unittest.TestCase):
                 with self.assertRaises(EditError):
                     apply_edits(self.app_dir, [Edit(path, "one", "x")])
         self.assertEqual(outside.read_text(), "one")
+
+
+class CheckSyntaxTest(unittest.TestCase):
+
+    LINE = "import csvv\n"
+
+    def test_reports_each_edited_python_file_after_all_edits(self):
+        edits = [
+            Edit(VIEWS, self.LINE, "import (\n"),  # broken, then mended by the next edit
+            Edit(VIEWS, "import (\n", "import csv\n"),
+            Edit("seed.py", "def seed():", "def seed(:"),
+            Edit("blog/templates/blog/post_timeago.html", "{% load humanize %}", "{% load ("),
+        ]
+        self.assertEqual(check_syntax(edits), {VIEWS: True, "seed.py": False})
+
+    def test_text_the_parser_gives_up_on_does_not_parse(self):
+        for value in ("'\0'", "-" * 100_000 + "1"):
+            with self.subTest(value=value[:10]):
+                edit = Edit(VIEWS, self.LINE, f"x = {value}\n")
+                self.assertEqual(check_syntax([edit]), {VIEWS: False})
+        # Python 3.9 and 3.10 accept this one; later versions raise RecursionError.
+        edit = Edit(VIEWS, self.LINE, "x = " + "a." * 100_000 + "b\n")
+        self.assertIn(check_syntax([edit]), ({VIEWS: False}, {VIEWS: True}))
+
+    def test_nothing_is_executed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            marker = Path(tmp) / "ran"
+            code = f"open({str(marker)!r}, 'w').close()\n"
+            self.assertEqual(check_syntax([Edit(VIEWS, self.LINE, code)]), {VIEWS: True})
+            self.assertFalse(marker.exists())
+
+    def test_edit_that_does_not_apply_raises(self):
+        with self.assertRaises(EditError):
+            check_syntax([Edit(VIEWS, "no such text", "x")])
 
 
 class OracleRunnerTest(unittest.TestCase):

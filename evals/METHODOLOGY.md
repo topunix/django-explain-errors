@@ -298,6 +298,13 @@ be credited with what they verify beyond that.
 - "Explanations" is every item of the arm that the patch writer answered. It is
   also "attempted" in the per-fixture table, so an explanation that led to no
   fix, or to a patch that did not apply, counts as attempted and not verified.
+- "Does not parse" is the applied patches that left an edited `.py` file with a
+  syntax error. `verify` parses the patched text of each such file, without
+  running it, and records the answer per file under `parses`. These items are
+  also "patch applied" and not verified. The count separates corrupted output
+  from a fix that is wrong: it comes from the patch writer's reply, not
+  necessarily from the explanation. It is unknown for a results file written
+  before the check existed.
 - "Explained" is the judge's `identifies_cause` for that side of the
   comparison, copied from the source results file. It is unknown when the
   comparison was skipped or was a judge failure, and does not apply to the

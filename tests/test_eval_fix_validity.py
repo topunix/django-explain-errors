@@ -617,6 +617,29 @@ class VerifyPatchesTest(unittest.TestCase):
             self.assertNotIn("verified", item)
         self.assertTrue(fixed["verified"], fixed["reason"])
 
+    def test_patch_that_does_not_parse_is_recorded_and_not_verified(self):
+        # The oracle's reason is no evidence: this app fails to start for
+        # another reason, and says so with the word SyntaxError.
+        raises = {
+            "path": VIEWS,
+            "old": "from django.http import HttpResponse\n",
+            "new": "raise SyntaxError('no')\n",
+        }
+        # From the first run: one stray space in a slice.
+        corrupted = {"path": VIEWS, "old": "[start:start + 5]", "new": "[start:s tart + 5]"}
+        template = {
+            "path": "blog/templates/blog/post_timeago.html",
+            "old": "{% load humanize %}\n",
+            "new": "",
+        }
+        items = [_item(edits=[edit]) for edit in (raises, corrupted, template)]
+        raised, broken, untouched = verify_patches(_patches(items))["items"]
+        self.assertIn("SyntaxError", raised["reason"])
+        self.assertEqual(raised["parses"], {VIEWS: True})
+        self.assertEqual(broken["parses"], {VIEWS: False})
+        self.assertEqual((broken["status"], broken["verified"]), ("patch_applied", False))
+        self.assertEqual(untouched["parses"], {})
+
     def test_error_in_the_runner_itself_is_not_verified(self):
         outcomes = [OSError("disk full"), (True, "ok")]
         with patch("evals.fix_validity.run_oracle", side_effect=outcomes):
@@ -646,25 +669,30 @@ class ReportTest(unittest.TestCase):
 
     ITEMS = [
         # The comparison behind the third was a judge failure: unknown.
-        _item(status="patch_applied", verified=True, explained=True, would_work=True),
-        _item(status="patch_applied", verified=False, explained=True, would_work=True),
-        _item(status="patch_applied", verified=True),
+        _item(status="patch_applied", verified=True, explained=True, would_work=True, parses={}),
+        _item(
+            status="patch_applied",
+            verified=False,
+            explained=True,
+            would_work=True,
+            parses={VIEWS: False, "seed.py": True},
+        ),
+        _item(status="patch_applied", verified=True, parses={VIEWS: True}),
         _item(status="no_fix_proposed", explained=False, would_work=False),
         _item(status="patcher_failed", explained=True, would_work=True),
         _item(status="blocked_by_redaction", explained=True, would_work=True),
         _item("import_typo", status="patch_failed", explained=True, would_work=False),
+        # Written before `parses` was recorded.
         _item("missing_profile", "rag_off", "patch_applied", True, False, verified=True),
         _item(arm="control", status="no_fix_proposed"),
-        _item(arm="control", status="patch_applied", verified=False),
+        _item(arm="control", status="patch_applied", verified=False, parses={VIEWS: True}),
     ]
 
     def setUp(self):
         self.report = build_report(self.ITEMS)
 
     def test_counts_per_arm_and_group(self):
-        def row(
-            explanations, explained, unknown, proposed, applied, verified, failed=0, blocked=0
-        ):
+        def row(explanations, explained, unknown, proposed, applied, verified, **others):
             return {
                 "explanations": explanations,
                 "explained": explained,
@@ -672,22 +700,26 @@ class ReportTest(unittest.TestCase):
                 "fix_proposed": proposed,
                 "patch_applied": applied,
                 "verified": verified,
-                "patcher_failed": failed,
-                "blocked_by_redaction": blocked,
+                "does_not_parse": 0,
+                "does_not_parse_unknown": 0,
+                "patcher_failed": 0,
+                "blocked_by_redaction": 0,
+                **others,
             }
 
+        excluded = {"patcher_failed": 1, "blocked_by_redaction": 1}
         self.assertEqual(
             self.report["arms"],
             {
                 "rag_on": {
-                    "A": row(4, 2, 1, 3, 3, 2, failed=1, blocked=1),
+                    "A": row(4, 2, 1, 3, 3, 2, **excluded, does_not_parse=1),
                     "B": row(1, 1, 0, 1, 0, 0),
-                    "all": row(5, 3, 1, 4, 3, 2, failed=1, blocked=1),
+                    "all": row(5, 3, 1, 4, 3, 2, **excluded, does_not_parse=1),
                 },
                 "rag_off": {
-                    "A": row(1, 1, 0, 1, 1, 1),
+                    "A": row(1, 1, 0, 1, 1, 1, does_not_parse_unknown=1),
                     "B": row(0, 0, 0, 0, 0, 0),
-                    "all": row(1, 1, 0, 1, 1, 1),
+                    "all": row(1, 1, 0, 1, 1, 1, does_not_parse_unknown=1),
                 },
                 "control": {
                     "A": row(2, None, None, 1, 1, 0),
@@ -734,8 +766,9 @@ class ReportTest(unittest.TestCase):
     def test_printed_report_carries_the_counts_and_the_caveats(self):
         text = format_report({**_patches(self.ITEMS), "report": self.report})
         for line in (
-            "| rag_on | A | 4 | 2 (1 unknown) | 3 | 3 | 2 | 1 | 1 |",
-            "| control | A | 2 | n/a | 1 | 1 | 0 | 0 | 0 |",
+            "| rag_on | A | 4 | 2 (1 unknown) | 3 | 3 | 1 | 2 | 1 | 1 |",
+            "| rag_off | A | 1 | 1 (0 unknown) | 1 | 1 | 0 (1 unknown) | 1 | 0 | 0 |",
+            "| control | A | 2 | n/a | 1 | 1 | 0 | 0 | 0 | 0 |",
             "| `bad_lookup` | 2 of 4 | 0 of 0 | 0 of 2 |",
             "| `missing_profile` (weak oracle) | 0 of 0 | 1 of 1 | 0 of 0 |",
             "| rag_on | would work | 1 | 1 |",

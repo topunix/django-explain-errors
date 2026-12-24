@@ -31,6 +31,7 @@ from evals.fixtures import FIXTURES_BY_NAME  # noqa: E402
 from evals.judge import MAX_ATTEMPTS, create_with_retry, format_source_section  # noqa: E402
 from evals.oracle_runner import (  # noqa: E402
     EditError,
+    check_syntax,
     find_once,
     fixture_app_digest,
     fixture_app_sources,
@@ -377,14 +378,22 @@ def verify_item(item):
     if item["status"] != "proposed":
         return item
     edits = [[edit[key] for key in EDIT_KEYS] for edit in item["edits"]]
+    parses = None  # unknown, if checking it is what fails
     try:
+        parses = check_syntax(edits)
         verified, reason = run_oracle(item["fixture"], edits)
     except ValueError as exc:
         # EditError, or text no file can hold: a NUL in a path, half a surrogate pair.
         return {**item, "status": "patch_failed", "reason": str(exc)}
     except Exception as exc:
         verified, reason = False, f"the oracle runner failed: {exc!r}"
-    return {**item, "status": "patch_applied", "verified": verified, "reason": reason}
+    return {
+        **item,
+        "status": "patch_applied",
+        "verified": verified,
+        "reason": reason,
+        "parses": parses,
+    }
 
 
 def verify_patches(patches):
@@ -447,12 +456,17 @@ def _is_verified(item):
     return item.get("verified") is True
 
 
+def _does_not_parse(item):
+    return False in (item.get("parses") or {}).values()
+
+
 def _verified_of(items):
     return {"verified": sum(map(_is_verified, items)), "attempted": len(items)}
 
 
 def _tally_arm(arm, items):
     answered = _answered(items)
+    applied = [item for item in answered if item["status"] == "patch_applied"]
     explained = Counter(item["judge_identifies_cause"] for item in answered)
     return {
         "explanations": len(answered),
@@ -460,7 +474,10 @@ def _tally_arm(arm, items):
         "explained": None if arm == "control" else explained[True],
         "explained_unknown": None if arm == "control" else explained[None],
         "fix_proposed": sum(item["status"] != "no_fix_proposed" for item in answered),
-        "patch_applied": sum(item["status"] == "patch_applied" for item in answered),
+        "patch_applied": len(applied),
+        "does_not_parse": sum(map(_does_not_parse, applied)),
+        # Results files from before this was recorded have no answer.
+        "does_not_parse_unknown": sum(item.get("parses") is None for item in applied),
         "verified": sum(map(_is_verified, answered)),
         **{status: sum(item["status"] == status for item in items) for status in EXCLUDED_STATUSES},
     }
@@ -508,14 +525,18 @@ def _format_arms(results, arms):
         "writer failed on it, or its patch edits text that was redacted.",
         "",
         "| Arm | Group | Explanations | Explained (provisional) | Fix proposed | Patch applied "
-        "| Verified | Patcher failed (excluded) | Blocked by redaction (excluded) |",
-        "|---|---|---|---|---|---|---|---|---|",
+        "| Does not parse | Verified | Patcher failed (excluded) "
+        "| Blocked by redaction (excluded) |",
+        "|---|---|---|---|---|---|---|---|---|---|",
     ]
     for arm, groups in arms.items():
         for group, row in groups.items():
             explained = "n/a"
             if row["explained"] is not None:
                 explained = f"{row['explained']} ({row['explained_unknown']} unknown)"
+            does_not_parse = row["does_not_parse"]
+            if row["does_not_parse_unknown"]:
+                does_not_parse = f"{does_not_parse} ({row['does_not_parse_unknown']} unknown)"
             lines.append(
                 _table_row(
                     arm,
@@ -524,6 +545,7 @@ def _format_arms(results, arms):
                     explained,
                     row["fix_proposed"],
                     row["patch_applied"],
+                    does_not_parse,
                     row["verified"],
                     *(row[status] for status in EXCLUDED_STATUSES),
                 )

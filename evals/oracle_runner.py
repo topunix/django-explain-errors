@@ -11,6 +11,7 @@ every patched copy needs its own. No API is called: the explain_errors
 middleware is removed and the subprocess inherits only the environment
 variables in ENV_ALLOWLIST.
 """
+import ast
 import contextlib
 import glob
 import hashlib
@@ -112,6 +113,38 @@ def apply_edits(app_dir, edits):
         target.write_bytes(patched.encode("utf-8"))
 
 
+def check_syntax(edits):
+    """Return {path: whether it still parses} for each .py file in `edits`,
+    with all of them applied. The files are parsed, never executed. Raises
+    EditError like `run_oracle`.
+    """
+    with tempfile.TemporaryDirectory(prefix="syntax-") as app_dir:
+        app_dir = Path(app_dir) / "fixture_app"
+        _copy_fixture_app(app_dir)
+        apply_edits(app_dir, edits)
+        return {
+            path: _parses((app_dir / path).read_bytes())
+            for path, _, _ in edits
+            if path.endswith(".py")
+        }
+
+
+def _parses(source):
+    try:
+        ast.parse(source)
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
+        # The last three: a null byte on older Pythons, and nesting too deep
+        # for the parser.
+        return False
+    return True
+
+
+def _copy_fixture_app(app_dir):
+    shutil.copytree(
+        FIXTURE_APP_DIR, app_dir, ignore=shutil.ignore_patterns(*GENERATED_PATTERNS)
+    )
+
+
 def run_oracle(name, edits=(), timeout=TIMEOUT_SECONDS):
     """Return the OracleResult for fixture `name` with `edits` applied.
 
@@ -122,11 +155,7 @@ def run_oracle(name, edits=(), timeout=TIMEOUT_SECONDS):
     with tempfile.TemporaryDirectory(prefix="oracle-") as work_dir:
         work_dir = Path(work_dir)
         app_dir = work_dir / "fixture_app"
-        shutil.copytree(
-            FIXTURE_APP_DIR,
-            app_dir,
-            ignore=shutil.ignore_patterns(*GENERATED_PATTERNS),
-        )
+        _copy_fixture_app(app_dir)
         apply_edits(app_dir, edits)
 
         # The verdict comes back in a file, so output printed by the patched
