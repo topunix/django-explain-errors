@@ -158,18 +158,24 @@ the same at any N. Verdicts can still differ between runs, since the judge
 is nondeterministic.
 
 Judge calls that hit a rate limit (429), a timeout, a dropped connection,
-or a 5xx are retried with exponential backoff and jitter, up to 5 calls in
-total. A comparison that exhausts its retries is recorded as a judge
-failure. The judge client is built with `max_retries=0`, so every retry is
-done and counted by the harness. If you see retries in the results, lower
+or a 5xx, and calls that succeed but return no content (none, or only
+whitespace), are retried with exponential backoff and jitter, up to 5 calls
+in total across all of these. A comparison that exhausts its retries is
+recorded as a judge failure; when the last reply was empty, the error says
+the judge returned no content, with the number of attempts and the last
+`finish_reason` if there was one. A comparison's judge token counts are the
+sum over every attempt that reported usage, empty replies included. The
+judge client is built with `max_retries=0`, so every retry is done and
+counted by the harness. If retries come from rate limits or timeouts, lower
 `--judge-concurrency`.
 
 Each judge call caps output at `JUDGE_MAX_TOKENS` (32000, in
 `evals/judge.py`). Without a cap the provider reserves credit for the judge
 model's full output allowance on every in-flight call, which at the default
 concurrency can fail with HTTP 402 on a small balance. Observed judge
-replies reach about 12k completion tokens; a reply that hits the cap is
-recorded as a judge failure.
+replies reach about 12k completion tokens; a reply truncated at the cap is
+recorded as a judge failure, and one that hits the cap with no content at all
+is retried like any other empty reply.
 
 ### `--seed N`
 
@@ -242,8 +248,9 @@ Below the win counts:
 - **Wall-clock time by phase**: seconds spent in the generator phase
   (always sequential) and in the judge phase, with the
   `--judge-concurrency` value used and the total retry count across all
-  judge calls. A nonzero retry count means the judge provider rate limited
-  or timed out; lower `--judge-concurrency` if it is high. This is run
+  judge calls. A nonzero retry count means the judge provider rate limited,
+  timed out, failed, or returned an empty reply; if rate limits or timeouts
+  make it high, lower `--judge-concurrency`. This is run
   duration, not the per-call latency reported below.
 
 - **Per-question yes counts**, split by group: how often each side
@@ -279,7 +286,7 @@ The results JSON carries the same information for later comparison:
 `judge_retries_total` (sum of per-judgment `retries`), and `seed` (the
 `--seed` value, or `null`).
 
-A run where more than a third of judge comparisons failed to parse doesn't
+A run where more than a third of judge comparisons were judge failures doesn't
 print win tallies, per-question yes counts, or claim counts at all. Those
 numbers on a mostly-failed sample look like a finding when they're really
 noise. Instead the summary prints the failure count, the most common judge
@@ -287,10 +294,11 @@ error, and a line stating the run is incomplete. Latency and token usage
 still print either way, since those reflect calls actually made, not
 judgments actually reached.
 
-A judge response that doesn't parse (see `evals/judge.py:parse_judge_response`)
-is recorded as a judge failure, counted separately, and excluded from the
-win counts and per-question tallies. It is never silently dropped and
-never counted as a tie.
+A judge response that has content but doesn't parse (see
+`evals/judge.py:parse_judge_response`) is not retried. It is recorded as a
+judge failure, as is a comparison that exhausts its retries. Judge failures
+are counted separately and excluded from the win counts and per-question
+tallies. They are never silently dropped and never counted as ties.
 
 ### Judge sources
 
