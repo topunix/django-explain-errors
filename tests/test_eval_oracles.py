@@ -285,17 +285,62 @@ class OracleRunnerTest(unittest.TestCase):
         self.assertFalse(passed)
         self.assertIn("crashed with exit code 0", reason)
 
+    def _run_with_result_file(self, written):
+        """Run an oracle whose view writes `written` as the result file, then exits."""
+        return self._run_with_view_code(
+            "    import os, sys\n"
+            '    with open(sys.argv[3], "w") as result_file:\n'
+            f"        result_file.write({written!r})\n"
+            "    os._exit(0)\n"
+        )
+
     def test_result_file_of_the_wrong_shape_is_a_failed_oracle(self):
-        for written in ("{}", "[true]"):
-            with self.subTest(written=written):
-                passed, reason = self._run_with_view_code(
-                    "    import os, sys\n"
-                    '    with open(sys.argv[3], "w") as result_file:\n'
-                    f"        result_file.write({written!r})\n"
-                    "    os._exit(0)\n"
-                )
-                self.assertFalse(passed)
+        for written in (
+            "{}",
+            "[true]",
+            '{"a": 1, "b": 2}',
+            '[true, "ok"]',
+            "not json",
+            "[" * 100_000,
+        ):
+            with self.subTest(written=written[:20]):
+                passed, reason = self._run_with_result_file(written)
+                self.assertIs(passed, False)
                 self.assertIn("crashed with exit code 0", reason)
+
+    def test_result_file_with_a_wrong_nonce_is_a_failed_oracle(self):
+        passed, reason = self._run_with_result_file(
+            '{"nonce": "0123456789abcdef0123456789abcdef", "passed": true, "reason": "ok"}'
+        )
+        self.assertIs(passed, False)
+        self.assertIn("crashed with exit code 0", reason)
+
+    def test_result_file_with_the_right_nonce_still_needs_the_exact_shape(self):
+        result = {"nonce": "n", "passed": True, "reason": "ok"}
+        with patch("evals.oracle_runner.secrets.token_hex", return_value="n"):
+            # The control: with nothing wrong, this file is accepted.
+            self.assertEqual(self._run_with_result_file(json.dumps(result)), (True, "ok"))
+            for change in ({"passed": 1}, {"passed": "true"}, {"reason": None}, {"extra": 1}):
+                with self.subTest(change=change):
+                    passed, reason = self._run_with_result_file(json.dumps({**result, **change}))
+                    self.assertIs(passed, False)
+                    self.assertIn("crashed with exit code 0", reason)
+
+    def test_nonce_is_consumed_before_any_app_code_runs(self):
+        # settings.py is the first file of the app to be imported.
+        code = "import sys\nraise OSError(repr(sys.stdin.read()))\n"
+        passed, reason = run_oracle("bad_lookup", [Edit("settings.py", "import os\n", code)])
+        self.assertFalse(passed)
+        self.assertIn("OSError: ''", reason)
+
+    def test_app_that_deletes_the_run_directory_is_a_failed_oracle(self):
+        passed, reason = self._run_with_view_code(
+            "    import os, shutil, tempfile\n"
+            "    shutil.rmtree(tempfile.gettempdir())\n"
+            "    os._exit(0)\n"
+        )
+        self.assertIs(passed, False)
+        self.assertEqual(reason, "crashed with exit code 0: no output")
 
     def test_subprocess_has_no_ambient_variables_and_no_explain_errors_middleware(self):
         ambient = {

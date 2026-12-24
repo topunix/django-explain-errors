@@ -14,6 +14,7 @@ variables in ENV_ALLOWLIST.
 import glob
 import json
 import os
+import secrets
 import shutil
 import signal
 import site
@@ -89,8 +90,10 @@ def run_oracle(name, edits=(), timeout=TIMEOUT_SECONDS):
         apply_edits(app_dir, edits)
 
         # The verdict comes back in a file, so output printed by the patched
-        # app cannot be mistaken for it. Output goes to a file rather than a
-        # pipe, so a process the app leaves behind cannot block the runner.
+        # app cannot be mistaken for it, and carries a nonce, so neither can a
+        # file the app writes there. Output goes to a file rather than a pipe,
+        # so a process the app leaves behind cannot block the runner.
+        nonce = secrets.token_hex(16)
         result_path = work_dir / "result.json"
         output_path = work_dir / "output.txt"
         with open(output_path, "wb") as output, subprocess.Popen(
@@ -100,27 +103,21 @@ def run_oracle(name, edits=(), timeout=TIMEOUT_SECONDS):
             ],
             cwd=str(work_dir),
             env=_child_env(work_dir),
-            stdin=subprocess.DEVNULL,
+            stdin=subprocess.PIPE,
             stdout=output,
             stderr=subprocess.STDOUT,
             start_new_session=True,  # ignored on Windows
         ) as proc:
             try:
-                proc.wait(timeout)
+                proc.communicate(nonce.encode("ascii"), timeout)
             except subprocess.TimeoutExpired:
                 return OracleResult(False, f"timed out after {timeout} seconds")
             finally:
                 _kill_run(proc, work_dir)
 
-        try:
-            passed, reason = json.loads(result_path.read_text(encoding="utf-8"))
-        except (OSError, ValueError, TypeError):
-            lines = output_path.read_text(encoding="utf-8", errors="replace").split("\n")
-            last_line = next((line for line in reversed(lines) if line.strip()), "no output")
-            return OracleResult(
-                False, f"crashed with exit code {proc.returncode}: {last_line.strip()[:300]}"
-            )
-        return OracleResult(passed, reason)
+        return _read_result(result_path, nonce) or OracleResult(
+            False, f"crashed with exit code {proc.returncode}: {_last_line(output_path)}"
+        )
 
 
 def _child_env(work_dir):
@@ -182,10 +179,38 @@ def _pids_started_by_run(work_dir):
     return pids
 
 
+def _read_result(path, nonce):
+    """Return the OracleResult in the file at `path`, or None unless the file
+    is exactly what `_child_main` writes for this run's `nonce`.
+    """
+    try:
+        result = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError):
+        return None
+    if not isinstance(result, dict) or set(result) != {"nonce", "passed", "reason"}:
+        return None
+    passed, reason = result["passed"], result["reason"]
+    if result["nonce"] != nonce or not isinstance(passed, bool) or not isinstance(reason, str):
+        return None
+    return OracleResult(passed, reason)
+
+
+def _last_line(output_path):
+    """The last line the subprocess printed, shortened to fit in a reason."""
+    try:
+        lines = output_path.read_text(encoding="utf-8", errors="replace").split("\n")
+    except OSError:
+        lines = []  # the patched app deleted it
+    return next((line.strip()[:300] for line in reversed(lines) if line.strip()), "no output")
+
+
 def _child_main(name, app_dir, result_path):
     """Runs in the subprocess. An error that escapes leaves no result file,
     which the parent reports as a crash.
     """
+    # Read before any of the patched app's code runs, its settings included.
+    nonce = sys.stdin.read()
+
     sys.path.insert(0, app_dir)
 
     from django.conf import settings
@@ -211,7 +236,8 @@ def _child_main(name, app_dir, result_path):
 
     # Without this the client re-raises a view's exception instead of
     # returning the 500 the oracle is meant to judge.
-    result = ORACLES[name](Client(raise_request_exception=False))
+    passed, reason = ORACLES[name](Client(raise_request_exception=False))
+    result = {"nonce": nonce, "passed": passed, "reason": reason}
     Path(result_path).write_text(json.dumps(result), encoding="utf-8")
 
 
