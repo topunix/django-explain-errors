@@ -253,9 +253,11 @@ python evals/fix_validity.py verify \
   --out evals/results/fix_validity/results.json
 ```
 
-1. `patch` calls the API: once per usable explanation, plus once per fixture
-   and run index for the control arm. That is 135 calls for a `--runs 3`
-   results file, made one at a time. It never applies or runs a patch.
+1. `patch` calls the API: twice per usable explanation, once in each mode, plus
+   once per fixture and run index for the control arm. That is 225 calls for a
+   `--runs 3` results file, made one at a time. It never applies or runs a
+   patch. In `adapted` mode the patch writer may fit the explanation's code to
+   the project; in `literal` mode it must use that code exactly as written.
 2. `verify` needs no API key and no network. It applies each patch to a
    temporary copy of the fixture app, runs that fixture's oracle, prints the
    report and writes it, with every item, to `--out`. It refuses to run if
@@ -264,6 +266,24 @@ python evals/fix_validity.py verify \
 `verify` runs code a model wrote, with your user's file and network access.
 The oracle runner is not a sandbox (see its limits in METHODOLOGY.md), so
 prefer the workflow, or a container, when that matters.
+
+The report has a row for each arm and mode: `rag_on adapted`, `rag_on literal`,
+`rag_off adapted`, `rag_off literal` and `control`. It has three parts, all raw
+counts:
+
+- **Fix validity**: per row and fixture group, how many explanations got a
+  patch, how many patches applied, how many left a Python file that does not
+  parse, and how many were verified. The last two columns count items that are
+  excluded from everything else: the patch writer failed, or the patch edits
+  text that was redacted from the source it was shown.
+- **Verified out of attempted, per fixture**: one column per row above.
+- **Judge versus oracle**: one table per row except `control`, over the items
+  whose patch applied, with the number of items left out below it.
+
+Compare `adapted` with `literal` to see how much the patch writer corrected.
+`verify` also accepts a file from before there were two modes and counts its
+items as `adapted`. Given an old results file instead of a patches file, it
+prints the new report without running the patches again.
 
 Use a results file made with the current fixture app. The pipeline records the
 results file's git SHA but cannot tell whether the app has changed since.

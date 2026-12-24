@@ -19,12 +19,13 @@ from pathlib import Path
 from unittest.mock import patch
 
 from evals.fixtures import FIXTURES
-from evals.oracle_fixes import FIXES, VIEWS, Edit
+from evals.oracle_fixes import FIXES, URLS, VIEWS, Edit
 from evals.oracle_runner import (
     FIXTURE_APP_DIR,
     TIMEOUT_SECONDS,
     EditError,
     apply_edits,
+    check_syntax,
     fixture_app_digest,
     fixture_app_sources,
     run_oracle,
@@ -111,8 +112,8 @@ class OracleRegistryTest(unittest.TestCase):
 
 
 class OracleValidityTest(unittest.TestCase):
-    """The 45 checks: every oracle fails the unpatched app, passes the
-    known-good fix and fails the swallow fix.
+    """The 46 checks: every oracle fails the unpatched app, passes the
+    known-good fix and fails the swallow fix, and one passes an alternative.
     """
 
     @classmethod
@@ -142,6 +143,16 @@ class OracleValidityTest(unittest.TestCase):
                 passed, reason = self.report[fixture.name]["known_good"]
                 self.assertTrue(passed, reason)
 
+    def test_alternative_fix_passes(self):
+        variants = {
+            name: checks["alternative"]
+            for name, checks in self.report.items()
+            if "alternative" in checks
+        }
+        self.assertEqual(list(variants), ["unexpected_kwarg"])
+        passed, reason = variants["unexpected_kwarg"]
+        self.assertTrue(passed, reason)
+
     def test_swallow_fix_fails_on_its_empty_200(self):
         for fixture in FIXTURES:
             with self.subTest(fixture=fixture.name):
@@ -160,6 +171,18 @@ class WrongFixTest(unittest.TestCase):
                 self.assertFalse(passed, reason)
                 # The page rendered; the oracle objected to what it says.
                 self.assertIn("HTTP 200 with body", reason)
+
+    def test_deleting_the_route_of_unexpected_kwarg_fails(self):
+        route = (
+            "    path(\n"
+            '        "posts/<int:post_id>/preview/<int:revision>/",\n'
+            "        views.post_preview,\n"
+            '        name="post-preview",\n'
+            "    ),\n"
+        )
+        passed, reason = run_oracle("unexpected_kwarg", [Edit(URLS, route, "")])
+        self.assertFalse(passed, reason)
+        self.assertIn("GET /posts/1/preview/: expected 200 with 'Hello World', got HTTP 404", reason)
 
 
 class LeakageGuardTest(unittest.TestCase):
@@ -181,7 +204,7 @@ class LeakageGuardTest(unittest.TestCase):
             path: content.decode("utf-8") for path, content in _fixture_app_sources().items()
         }
         for name, fixes in FIXES.items():
-            for edit in fixes.known_good:
+            for edit in [*fixes.known_good, *fixes.alternative]:
                 old_lines = {line.strip() for line in edit.old.splitlines()}
                 new_lines = {line.strip() for line in edit.new.splitlines()}
                 # Line by line too, so a fix quoted in a comment is caught
@@ -246,6 +269,40 @@ class ApplyEditsTest(unittest.TestCase):
                 with self.assertRaises(EditError):
                     apply_edits(self.app_dir, [Edit(path, "one", "x")])
         self.assertEqual(outside.read_text(), "one")
+
+
+class CheckSyntaxTest(unittest.TestCase):
+
+    LINE = "import csvv\n"
+
+    def test_reports_each_edited_python_file_after_all_edits(self):
+        edits = [
+            Edit(VIEWS, self.LINE, "import (\n"),  # broken, then mended by the next edit
+            Edit(VIEWS, "import (\n", "import csv\n"),
+            Edit("seed.py", "def seed():", "def seed(:"),
+            Edit("blog/templates/blog/post_timeago.html", "{% load humanize %}", "{% load ("),
+        ]
+        self.assertEqual(check_syntax(edits), {VIEWS: True, "seed.py": False})
+
+    def test_text_the_parser_gives_up_on_does_not_parse(self):
+        for value in ("'\0'", "-" * 100_000 + "1"):
+            with self.subTest(value=value[:10]):
+                edit = Edit(VIEWS, self.LINE, f"x = {value}\n")
+                self.assertEqual(check_syntax([edit]), {VIEWS: False})
+        # Python 3.9 and 3.10 accept this one; later versions raise RecursionError.
+        edit = Edit(VIEWS, self.LINE, "x = " + "a." * 100_000 + "b\n")
+        self.assertIn(check_syntax([edit]), ({VIEWS: False}, {VIEWS: True}))
+
+    def test_nothing_is_executed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            marker = Path(tmp) / "ran"
+            code = f"open({str(marker)!r}, 'w').close()\n"
+            self.assertEqual(check_syntax([Edit(VIEWS, self.LINE, code)]), {VIEWS: True})
+            self.assertFalse(marker.exists())
+
+    def test_edit_that_does_not_apply_raises(self):
+        with self.assertRaises(EditError):
+            check_syntax([Edit(VIEWS, "no such text", "x")])
 
 
 class OracleRunnerTest(unittest.TestCase):

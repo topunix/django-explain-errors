@@ -168,6 +168,9 @@ def _non_unique_get(client):
 @_oracle("unexpected_kwarg")
 def _unexpected_kwarg(client):
     page = _hit(client, "unexpected_kwarg")
+    if page.status == 404:
+        # The other valid fix takes `revision` out of the URL pattern.
+        page = _get(client, "/posts/1/preview/")
     page.require(page.shows("Hello World"), "200 with 'Hello World'")
 
 

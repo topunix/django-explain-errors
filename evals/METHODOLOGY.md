@@ -150,8 +150,8 @@ The pieces, all outside `evals/fixture_app/` so that they are never indexed:
 
 - `oracles.py`: one oracle per fixture. Each takes a `django.test.Client` and
   returns whether it passed and why.
-- `oracle_fixes.py`: a known-good fix and a swallow fix per fixture, as
-  exact-string edits.
+- `oracle_fixes.py`: a known-good fix and a swallow fix per fixture, and a
+  second known-good fix for `unexpected_kwarg`, as exact-string edits.
 - `oracle_runner.py`: copies the fixture app to a temporary directory, applies
   the edits to the copy, and runs one oracle in a subprocess against a freshly
   migrated and seeded database. A crash or a timeout (30 seconds) is a failed
@@ -182,7 +182,7 @@ view in `try/except` meets it. So each oracle is held to three checks, which
 run offline as part of the test suite (`tests/test_eval_oracles.py`):
 
 1. It fails on the unpatched app, with the fixture's own exception.
-2. It passes on the known-good fix.
+2. It passes on the known-good fix, and on the second one where there is one.
 3. It fails on a swallow fix, where the view catches `Exception` and returns
    an empty 200.
 
@@ -195,7 +195,7 @@ run offline as part of the test suite (`tests/test_eval_oracles.py`):
 | `bad_lookup` | After Alex Kim is given one post: 200 containing "Ada Lovelace" (two posts), and neither "Alex Kim" (one) nor "Grace Hopper" (none). |
 | `missing_profile` | `/authors/2/bio/`: 404, or 200 with a non-empty body. `/authors/1/bio/`: 200 containing "Mathematician and the first programmer." |
 | `non_unique_get` | 200 containing "Grace Hopper". With `?name=Ada Lovelace`: 200 containing "Ada Lovelace". |
-| `unexpected_kwarg` | 200 containing "Hello World" at the unchanged URL. |
+| `unexpected_kwarg` | Either `/posts/1/preview/2/`: 200 containing "Hello World" (the view accepts `revision`); or `/posts/1/preview/2/`: 404 and `/posts/1/preview/`: 200 containing "Hello World" (the URL pattern drops it). |
 | `unvalidated_int` | `?page=oops`: 400, 404, or 200 containing "Hello World". `?page=1`: 200 containing "Hello World" and "Second Post". |
 | `missing_fk` | After "Second Post" is reassigned to Alex Kim: 200 containing "Created draft", and a "Copy of Second Post" row by Alex Kim. |
 | `missing_post_key` | Either a 2xx or 3xx with the submitted comment saved on post 1, where a 200 also needs a non-empty body without "None"; or a 400 with no such comment saved. |
@@ -236,27 +236,69 @@ Known limits:
 
 `fix_validity.py` takes a results file from `run.py`, turns each explanation
 into a patch, applies the patch to a copy of the fixture app and runs that
-fixture's oracle. It reports raw counts per arm: explained, fix proposed,
-patch applied, verified. How to run it is in README.md.
+fixture's oracle. It reports raw counts per arm and mode: explained, fix
+proposed, patch applied, does not parse, verified. How to run it is in
+README.md.
 
 The two stages are separate so that the one with the API key never runs code a
 model wrote, and the one that runs such code needs no key.
 
 **The patch writer.** A model turns the explanation into exact-string edits,
-the format `oracle_runner.apply_edits` takes. One call per usable explanation,
-with the prompt in `PATCHER_PROMPT_TEMPLATE`. It is told to make only the
-change the explanation describes, to use the explanation's own code, to fix
-nothing else, and to report no fix when the explanation describes no concrete
-change.
+the format `oracle_runner.apply_edits` takes. One call per usable explanation
+and mode, with the prompts in `PATCHER_PROMPT_TEMPLATES`. In both modes it is
+told to make only the change the explanation describes, to fix nothing else, and
+to report no fix when the explanation describes no concrete change.
 
 - It sees the explanation, and every source file of the fixture app with its
   path relative to the app's root. The files are the same in every call. They
   go through `sanitize_traceback()` first, which redacts the secret key and
-  the seeded email addresses and nothing a fix needs.
+  the seeded email addresses (see "Redacted text" below).
 - It never sees the traceback, the fixture's name, `expected_cause`,
   `expected_exception` or `expected_fix_location`, anything from `oracles.py`
   or `oracle_fixes.py`, or the other arm's explanation.
   `tests/test_eval_fix_validity.py` checks this for every fixture.
+
+**The two modes.** The patch writer can see the source, so it can correct a
+wrong name in an explanation without saying so. Each explanation is therefore
+carried out twice, with the same files and reply format and different rules:
+
+| Mode | The rule about the explanation's code | A verified patch means |
+|---|---|---|
+| `adapted` | Use it, adjusted only as far as it takes to fit the file, with any import the change needs. | The fix works once adapted to the code. |
+| `literal` | Use it exactly as written, changing only indentation and position. Correct no name, field, argument, query, path or placeholder, and add no import the explanation does not mention. Carry out prose with the names it uses. | The fix works as written. |
+
+- Adapted mode can hide wrong specifics in an explanation: the patch writer
+  replaces a field or a variable that does not exist with the right one, and
+  the patch is verified. It bounds from above how often a fix is usable.
+- Literal mode can fail an explanation that a human reader would adapt without
+  a second thought, for example one whose code leaves out an import or uses a
+  placeholder name. It bounds from below how often a fix is usable.
+- Both bounds are approximate, because the patch writer is a model and may not
+  follow either set of rules.
+- An edit's path must be one of the files shown in both modes, so a wrong file
+  name in an explanation is the one thing literal mode cannot carry out.
+
+The control arm has no code to take literally and runs in adapted mode only.
+Each item records its `mode`. The patches file records the sha256 of each
+mode's prompt. An item with no `mode`, from a patches file written before there
+were two, counts as `adapted`.
+
+**Redacted text.** An edit's old text is copied from the sanitized source, so
+it can contain `[REDACTED]` where the real file has an email address, and would
+then match nothing. Before an edit is stored, the `patch` stage finds where the
+old text sits in the sanitized file. It replaces every redacted line that the
+match covers completely with the line at the same number in the real file, in
+the old text and wherever the new text repeats that line. The edits as the
+reply had them are kept, unchanged, under `reply_edits`.
+
+- An edit whose old text covers a redacted line only partly, `[REDACTED]`
+  included, cannot be translated, and neither can one to a file that has a
+  different number of lines once sanitized. The item is then
+  `blocked_by_redaction`, whatever its other edits are.
+- A redacted line that the new text changes instead of repeating keeps its
+  `[REDACTED]`. No oracle checks a redacted value.
+- An old text that does not occur exactly once in the sanitized file is stored
+  as it is and ends as `patch_failed`, like any other edit that does not match.
 
 **The arms.** `rag_on` and `rag_off` are the two explanations of a comparison.
 `control` has no diagnosis: one call per fixture and run index whose
@@ -272,27 +314,41 @@ be credited with what they verify beyond that.
 | `proposed` | `patch` | The reply had edits. `verify` replaces this with one of the last two. |
 | `no_fix_proposed` | `patch` | The patch writer found no concrete change in the explanation. |
 | `patcher_failed` | `patch` | The call failed after the judge's retry policy, or the reply was not the JSON asked for (not retried). Counted separately and excluded from every other count, like a judge failure. |
+| `blocked_by_redaction` | `patch` | An edit could not be translated from the sanitized source to the real file. `reason` says which. Counted separately and excluded from every other count, like `patcher_failed`: the harness hid the text, so it says nothing about the explanation. |
 | `patch_failed` | `verify` | An edit could not be applied, for example because its old text does not occur exactly once. |
 | `patch_applied` | `verify` | The oracle ran. `verified` is its verdict and `reason` says why. A crash or a timeout is `verified: false`. |
 
 **The counts.**
 
-- "Explanations" is every item of the arm that the patch writer answered. It is
+- There is one row per arm and mode. The two modes of an arm carry out the same
+  explanations, so their rows must not be added together.
+- "Explanations" is every item of the row except the excluded ones. It is
   also "attempted" in the per-fixture table, so an explanation that led to no
   fix, or to a patch that did not apply, counts as attempted and not verified.
+- "Does not parse" is the applied patches that left an edited `.py` file with a
+  syntax error. `verify` parses the patched text of each such file, without
+  running it, and records the answer per file under `parses`. These items are
+  also "patch applied" and not verified. The count separates corrupted output
+  from a fix that is wrong: it comes from the patch writer's reply, not
+  necessarily from the explanation. It is unknown for a results file written
+  before the check existed.
 - "Explained" is the judge's `identifies_cause` for that side of the
   comparison, copied from the source results file. It is unknown when the
   comparison was skipped or was a judge failure, and does not apply to the
   control arm. It is provisional: the judge is not calibrated.
-- The judge-versus-oracle table sets the judge's `fix_would_work` against
-  `verified`, over the same items. A disagreement can come from the patch
-  writer as well as from the judge.
+- The judge-versus-oracle tables, one per arm and mode, set the judge's
+  `fix_would_work` against `verified`. They count only items where the oracle
+  ran: an explanation that led to no applied patch says nothing about whether
+  the judge was right. Below each table is how many of the row's explanations
+  it leaves out, and why. A disagreement can come from the patch writer as well
+  as from the judge.
 
 **Limits.**
 
 - A correct explanation can fail, because the patch writer can misapply it.
-- A wrong explanation can pass, because the patch writer can fix the bug
-  itself in spite of its instructions. The control arm bounds how often it
+- A wrong explanation can pass, because the patch writer can correct it in
+  adapted mode, or fix the bug itself in either mode in spite of its
+  instructions. The control arm bounds how often it
   does so with no diagnosis at all; a wrong explanation that points at the
   right code can still help it more than the control sentence does.
 - The fixtures are 15 synthetic bugs in one small app. The patch writer sees
