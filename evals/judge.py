@@ -168,7 +168,7 @@ def get_judge_client():
             "EVAL_JUDGE_API_KEY is not set. The judge intentionally never "
             "reuses the generator's OPENAI_API_KEY."
         )
-    # max_retries=0: retries are done by `_create_with_retry` below, so each
+    # max_retries=0: retries are done by `create_with_retry` below, so each
     # one is counted and recorded in the results file. The SDK's own hidden
     # retries would make the recorded count understate what happened.
     kwargs = {"api_key": api_key, "max_retries": 0}
@@ -240,9 +240,10 @@ def _add_usage(tokens, usage):
             tokens[key] = (tokens[key] or 0) + spent
 
 
-def _require_content(response, attempts):
+def _require_content(response, attempts, caller, output_cap):
     """Return the reply's text. A reply with none raises JudgeEmptyReplyError,
-    or JudgeParseError (not retried) if it hit the output cap.
+    or JudgeParseError (not retried) if it hit the output cap. `caller` and
+    `output_cap` only word the error.
     """
     choice = response.choices[0]
     content = choice.message.content
@@ -250,31 +251,28 @@ def _require_content(response, attempts):
         return content
     finish_reason = getattr(choice, "finish_reason", None)
     if finish_reason == "length":
-        raise JudgeParseError(
-            f"judge hit the output cap with no content (JUDGE_MAX_TOKENS={JUDGE_MAX_TOKENS})"
-        )
-    message = f"judge returned no content after {attempts} attempts"
+        raise JudgeParseError(f"{caller} hit the output cap with no content ({output_cap})")
+    message = f"{caller} returned no content after {attempts} attempts"
     if finish_reason:
         message += f" (last finish_reason: {finish_reason})"
     raise JudgeEmptyReplyError(message)
 
 
-def _create_with_retry(client, model, prompt, max_attempts, sleep, tokens):
-    """Call the judge until it returns content. Returns (content, retries).
-    On exhaustion, raises the last error with `.retries` set to the retries
-    spent. Usage from every response, empty ones included, is added to
-    `tokens`.
+def create_with_retry(create, max_attempts, sleep, tokens, caller, output_cap):
+    """Call `create`, which makes one chat completion request, until its reply
+    has content. Returns (content, retries). On exhaustion, raises the last
+    error with `.retries` set to the retries spent. Usage from every response,
+    empty ones included, is added to `tokens`.
+
+    Shared with evals/fix_validity.py. `caller` and `output_cap` are for error
+    messages: who was called, and the cap it was given.
     """
     retries = 0
     while True:
         try:
-            response = client.chat.completions.create(
-                model=model,
-                messages=[{"role": "user", "content": prompt}],
-                max_tokens=JUDGE_MAX_TOKENS,
-            )
+            response = create()
             _add_usage(tokens, getattr(response, "usage", None))
-            return _require_content(response, attempts=retries + 1), retries
+            return _require_content(response, retries + 1, caller, output_cap), retries
         except Exception as exc:
             if not _is_retryable(exc) or retries + 1 >= max_attempts:
                 exc.retries = retries
@@ -446,8 +444,17 @@ def compare(
     tokens = {"prompt_tokens": None, "completion_tokens": None}
     retries = 0
     try:
-        raw_text, retries = _create_with_retry(
-            client, model, prompt, max_attempts, sleep, tokens
+        raw_text, retries = create_with_retry(
+            lambda: client.chat.completions.create(
+                model=model,
+                messages=[{"role": "user", "content": prompt}],
+                max_tokens=JUDGE_MAX_TOKENS,
+            ),
+            max_attempts,
+            sleep,
+            tokens,
+            caller="judge",
+            output_cap=f"JUDGE_MAX_TOKENS={JUDGE_MAX_TOKENS}",
         )
         parsed = parse_judge_response(raw_text)
 
