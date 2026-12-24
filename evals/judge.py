@@ -241,6 +241,19 @@ def _add_usage(tokens, usage):
             tokens[key] = (tokens[key] or 0) + spent
 
 
+def _require_content(response, attempts):
+    """Return the reply's text, or raise JudgeEmptyReplyError if it has none."""
+    choice = response.choices[0]
+    content = choice.message.content
+    if content and content.strip():
+        return content
+    message = f"judge returned no content after {attempts} attempts"
+    finish_reason = getattr(choice, "finish_reason", None)
+    if finish_reason:
+        message += f" (last finish_reason: {finish_reason})"
+    raise JudgeEmptyReplyError(message)
+
+
 def _create_with_retry(client, model, prompt, max_attempts, sleep, tokens):
     """Call the judge until it returns content. Returns (content, retries).
     On exhaustion, raises the last error with `.retries` set to the retries
@@ -256,15 +269,7 @@ def _create_with_retry(client, model, prompt, max_attempts, sleep, tokens):
                 max_tokens=JUDGE_MAX_TOKENS,
             )
             _add_usage(tokens, getattr(response, "usage", None))
-            choice = response.choices[0]
-            content = choice.message.content
-            if content is None or not content.strip():
-                message = f"judge returned no content after {retries + 1} attempts"
-                finish_reason = getattr(choice, "finish_reason", None)
-                if finish_reason:
-                    message += f" (last finish_reason: {finish_reason})"
-                raise JudgeEmptyReplyError(message)
-            return content, retries
+            return _require_content(response, attempts=retries + 1), retries
         except Exception as exc:
             if not _is_retryable(exc) or retries + 1 >= max_attempts:
                 exc.retries = retries
