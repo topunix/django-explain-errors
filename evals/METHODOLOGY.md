@@ -158,6 +158,25 @@ The pieces, all outside `evals/fixture_app/` so that they are never indexed:
   oracle with a reason. An edit whose old text does not match exactly once
   raises.
 
+The runner is built to run patches written by a model, which may misbehave by
+accident:
+
+- **Environment.** The subprocess's environment is built from nothing. It
+  inherits only the variables named in `ENV_ALLOWLIST` (`PATH`, the locale and
+  what Python needs to start), so no credential in the parent's environment
+  reaches the patched app. `HOME` and the temp directory variables point at
+  the run's temporary directory, which is deleted afterwards.
+- **Processes.** The subprocess runs in its own session. After every run,
+  whether it timed out or exited normally, the runner kills the whole process
+  group. On Linux it also kills processes that moved to a session of their
+  own, found through the environment they inherited from the run.
+- **Verdict.** The runner sends a random nonce to the subprocess on stdin, and
+  the subprocess reads it before it imports any of the patched app's code. The
+  verdict comes back in a file as a JSON object with exactly `nonce`, `passed`
+  and `reason`. Unless the nonce matches, `passed` is a boolean and `reason` is
+  a string, the oracle has failed, so a file the app happens to write there
+  cannot pass.
+
 "No 500 on a second request" is too weak a condition, because wrapping the
 view in `try/except` meets it. So each oracle is held to three checks, which
 run offline as part of the test suite (`tests/test_eval_oracles.py`):
@@ -201,3 +220,14 @@ Known limits:
   an author without a profile fails, although it is a reasonable fix.
 - A fix that needs a new migration fails, because the runner only applies the
   migrations that are in the copy.
+- The runner is not a sandbox. The patched app has the file and network access
+  of the user running it: it can read that user's files, including any
+  credentials stored in them, and it can write outside the temporary
+  directory.
+- The nonce guards against accidents, not intent. Code running inside the
+  patched app's process could still read the nonce on purpose and write a
+  passing verdict.
+- A process that leaves the process group can outlive the run on macOS, and on
+  Linux if it also drops the environment it inherited. On Windows only the
+  subprocess itself is stopped, so anything it started can outlive the run,
+  and the test for this is skipped there.
