@@ -1,6 +1,8 @@
-"""Two hand-written fixes per fixture, used to check the oracles themselves.
+"""Hand-written fixes per fixture, used to check the oracles themselves.
 
 - `known_good`: a correct fix. The fixture's oracle must pass it.
+- `alternative`: a second correct fix, for a fixture whose oracle accepts two
+  different behaviors. Empty for the others.
 - `swallow`: the view that serves the fixture URL is decorated to catch any
   `Exception` and return an empty 200. The oracle must fail it.
 
@@ -15,9 +17,10 @@ from collections import namedtuple
 
 # `path` is relative to the fixture app's root.
 Edit = namedtuple("Edit", ["path", "old", "new"])
-Fixes = namedtuple("Fixes", ["known_good", "swallow"])
+Fixes = namedtuple("Fixes", ["known_good", "swallow", "alternative"], defaults=[()])
 
 VIEWS = "blog/views.py"
+URLS = "blog/urls.py"
 
 
 _SWALLOW_DECORATOR = (
@@ -114,6 +117,13 @@ FIXES = {
             ),
         ],
         swallow=_swallow("def post_preview(request, post_id):"),
+        alternative=[
+            Edit(
+                URLS,
+                '"posts/<int:post_id>/preview/<int:revision>/"',
+                '"posts/<int:post_id>/preview/"',
+            ),
+        ],
     ),
     "unvalidated_int": Fixes(
         known_good=[

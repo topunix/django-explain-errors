@@ -1,7 +1,8 @@
 """Subprocess helper for test_eval_oracles.OracleValidityTest.
 
-Runs all 45 oracle checks (every fixture unpatched, with its known-good fix
-and with its swallow fix) and prints one JSON object:
+Runs all 46 oracle checks (every fixture unpatched, with its known-good fix
+and with its swallow fix, and one with its alternative fix) and prints one
+JSON object:
 {fixture name: {variant: [passed, reason]}}.
 
 Each oracle already gets a process of its own from evals/oracle_runner.py,
@@ -27,6 +28,8 @@ def main():
         jobs.append((fixture.name, "unpatched", []))
         jobs.append((fixture.name, "known_good", fixes.known_good))
         jobs.append((fixture.name, "swallow", fixes.swallow))
+        if fixes.alternative:
+            jobs.append((fixture.name, "alternative", fixes.alternative))
 
     with ThreadPoolExecutor(max_workers=os.cpu_count() or 1) as pool:
         results = list(pool.map(lambda job: run_oracle(job[0], job[2]), jobs))

@@ -177,7 +177,7 @@ class PatcherPromptTest(unittest.TestCase):
     def test_nothing_from_the_oracles_or_their_fixes(self):
         prompt = self.prompts["bad_lookup", "rag_on"]
         for fixes in FIXES.values():
-            for edit in fixes.known_good + fixes.swallow:
+            for edit in [*fixes.known_good, *fixes.alternative, *fixes.swallow]:
                 self.assertNotIn(edit.new, prompt)
         for module in ("oracles.py", "oracle_fixes.py"):
             for line in (REPO_ROOT / "evals" / module).read_text(encoding="utf-8").splitlines():
@@ -206,7 +206,7 @@ class PatcherPromptTest(unittest.TestCase):
     def test_every_known_good_edit_can_be_copied_from_the_source_section(self):
         # Redaction must not make a correct fix impossible to express.
         for name, fixes in FIXES.items():
-            for edit in fixes.known_good:
+            for edit in [*fixes.known_good, *fixes.alternative]:
                 self.assertIn(edit.old, self.source, name)
 
 

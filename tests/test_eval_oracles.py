@@ -19,7 +19,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from evals.fixtures import FIXTURES
-from evals.oracle_fixes import FIXES, VIEWS, Edit
+from evals.oracle_fixes import FIXES, URLS, VIEWS, Edit
 from evals.oracle_runner import (
     FIXTURE_APP_DIR,
     TIMEOUT_SECONDS,
@@ -111,8 +111,8 @@ class OracleRegistryTest(unittest.TestCase):
 
 
 class OracleValidityTest(unittest.TestCase):
-    """The 45 checks: every oracle fails the unpatched app, passes the
-    known-good fix and fails the swallow fix.
+    """The 46 checks: every oracle fails the unpatched app, passes the
+    known-good fix and fails the swallow fix, and one passes an alternative.
     """
 
     @classmethod
@@ -142,6 +142,16 @@ class OracleValidityTest(unittest.TestCase):
                 passed, reason = self.report[fixture.name]["known_good"]
                 self.assertTrue(passed, reason)
 
+    def test_alternative_fix_passes(self):
+        variants = {
+            name: checks["alternative"]
+            for name, checks in self.report.items()
+            if "alternative" in checks
+        }
+        self.assertEqual(list(variants), ["unexpected_kwarg"])
+        passed, reason = variants["unexpected_kwarg"]
+        self.assertTrue(passed, reason)
+
     def test_swallow_fix_fails_on_its_empty_200(self):
         for fixture in FIXTURES:
             with self.subTest(fixture=fixture.name):
@@ -160,6 +170,18 @@ class WrongFixTest(unittest.TestCase):
                 self.assertFalse(passed, reason)
                 # The page rendered; the oracle objected to what it says.
                 self.assertIn("HTTP 200 with body", reason)
+
+    def test_deleting_the_route_of_unexpected_kwarg_fails(self):
+        route = (
+            "    path(\n"
+            '        "posts/<int:post_id>/preview/<int:revision>/",\n'
+            "        views.post_preview,\n"
+            '        name="post-preview",\n'
+            "    ),\n"
+        )
+        passed, reason = run_oracle("unexpected_kwarg", [Edit(URLS, route, "")])
+        self.assertFalse(passed, reason)
+        self.assertIn("GET /posts/1/preview/: expected 200 with 'Hello World', got HTTP 404", reason)
 
 
 class LeakageGuardTest(unittest.TestCase):
@@ -181,7 +203,7 @@ class LeakageGuardTest(unittest.TestCase):
             path: content.decode("utf-8") for path, content in _fixture_app_sources().items()
         }
         for name, fixes in FIXES.items():
-            for edit in fixes.known_good:
+            for edit in [*fixes.known_good, *fixes.alternative]:
                 old_lines = {line.strip() for line in edit.old.splitlines()}
                 new_lines = {line.strip() for line in edit.new.splitlines()}
                 # Line by line too, so a fix quoted in a comment is caught

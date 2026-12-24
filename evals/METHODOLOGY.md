@@ -150,8 +150,8 @@ The pieces, all outside `evals/fixture_app/` so that they are never indexed:
 
 - `oracles.py`: one oracle per fixture. Each takes a `django.test.Client` and
   returns whether it passed and why.
-- `oracle_fixes.py`: a known-good fix and a swallow fix per fixture, as
-  exact-string edits.
+- `oracle_fixes.py`: a known-good fix and a swallow fix per fixture, and a
+  second known-good fix for `unexpected_kwarg`, as exact-string edits.
 - `oracle_runner.py`: copies the fixture app to a temporary directory, applies
   the edits to the copy, and runs one oracle in a subprocess against a freshly
   migrated and seeded database. A crash or a timeout (30 seconds) is a failed
@@ -182,7 +182,7 @@ view in `try/except` meets it. So each oracle is held to three checks, which
 run offline as part of the test suite (`tests/test_eval_oracles.py`):
 
 1. It fails on the unpatched app, with the fixture's own exception.
-2. It passes on the known-good fix.
+2. It passes on the known-good fix, and on the second one where there is one.
 3. It fails on a swallow fix, where the view catches `Exception` and returns
    an empty 200.
 
@@ -195,7 +195,7 @@ run offline as part of the test suite (`tests/test_eval_oracles.py`):
 | `bad_lookup` | After Alex Kim is given one post: 200 containing "Ada Lovelace" (two posts), and neither "Alex Kim" (one) nor "Grace Hopper" (none). |
 | `missing_profile` | `/authors/2/bio/`: 404, or 200 with a non-empty body. `/authors/1/bio/`: 200 containing "Mathematician and the first programmer." |
 | `non_unique_get` | 200 containing "Grace Hopper". With `?name=Ada Lovelace`: 200 containing "Ada Lovelace". |
-| `unexpected_kwarg` | 200 containing "Hello World" at the unchanged URL. |
+| `unexpected_kwarg` | Either `/posts/1/preview/2/`: 200 containing "Hello World" (the view accepts `revision`); or `/posts/1/preview/2/`: 404 and `/posts/1/preview/`: 200 containing "Hello World" (the URL pattern drops it). |
 | `unvalidated_int` | `?page=oops`: 400, 404, or 200 containing "Hello World". `?page=1`: 200 containing "Hello World" and "Second Post". |
 | `missing_fk` | After "Second Post" is reassigned to Alex Kim: 200 containing "Created draft", and a "Copy of Second Post" row by Alex Kim. |
 | `missing_post_key` | Either a 2xx or 3xx with the submitted comment saved on post 1, where a 200 also needs a non-empty body without "None"; or a 400 with no such comment saved. |
