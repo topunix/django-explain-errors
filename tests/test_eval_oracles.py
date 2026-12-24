@@ -25,6 +25,8 @@ from evals.oracle_runner import (
     TIMEOUT_SECONDS,
     EditError,
     apply_edits,
+    fixture_app_digest,
+    fixture_app_sources,
     run_oracle,
 )
 from evals.oracles import ORACLES
@@ -190,6 +192,28 @@ class LeakageGuardTest(unittest.TestCase):
                     for path, source in sources.items():
                         with self.subTest(fixture=name, path=path, text=text):
                             self.assertIsNone(leak.search(source), "fix text found")
+
+
+class FixtureAppDigestTest(unittest.TestCase):
+
+    def test_matches_the_recorded_digest(self):
+        self.assertEqual(fixture_app_digest(), FIXTURE_APP_SHA256)
+        self.assertEqual(fixture_app_sources(), _fixture_app_sources())
+
+    def test_depends_on_the_source_and_not_on_generated_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            app_dir = Path(tmp)
+            (app_dir / "blog" / "__pycache__").mkdir(parents=True)
+            (app_dir / "blog" / "views.py").write_bytes(b"one\ntwo\n")
+            with patch("evals.oracle_runner.FIXTURE_APP_DIR", app_dir):
+                before = fixture_app_digest()
+                for path in ("blog/__pycache__/v.pyc", "x.sqlite3", ".eval_rag_index.db-wal"):
+                    (app_dir / path).write_bytes(b"x")
+                self.assertEqual(list(fixture_app_sources()), ["blog/views.py"])
+                (app_dir / "blog" / "views.py").write_bytes(b"one\r\ntwo\r\n")
+                self.assertEqual(fixture_app_digest(), before)
+                (app_dir / "blog" / "views.py").write_bytes(b"one\n")
+                self.assertNotEqual(fixture_app_digest(), before)
 
 
 class ApplyEditsTest(unittest.TestCase):
