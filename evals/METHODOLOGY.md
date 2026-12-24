@@ -243,11 +243,10 @@ The two stages are separate so that the one with the API key never runs code a
 model wrote, and the one that runs such code needs no key.
 
 **The patch writer.** A model turns the explanation into exact-string edits,
-the format `oracle_runner.apply_edits` takes. One call per usable explanation,
-with the prompt in `PATCHER_PROMPT_TEMPLATE`. It is told to make only the
-change the explanation describes, to use the explanation's own code, to fix
-nothing else, and to report no fix when the explanation describes no concrete
-change.
+the format `oracle_runner.apply_edits` takes. One call per usable explanation
+and mode, with the prompts in `PATCHER_PROMPT_TEMPLATES`. In both modes it is
+told to make only the change the explanation describes, to fix nothing else, and
+to report no fix when the explanation describes no concrete change.
 
 - It sees the explanation, and every source file of the fixture app with its
   path relative to the app's root. The files are the same in every call. They
@@ -257,6 +256,31 @@ change.
   `expected_exception` or `expected_fix_location`, anything from `oracles.py`
   or `oracle_fixes.py`, or the other arm's explanation.
   `tests/test_eval_fix_validity.py` checks this for every fixture.
+
+**The two modes.** The patch writer can see the source, so it can correct a
+wrong name in an explanation without saying so. Each explanation is therefore
+carried out twice, with the same files and reply format and different rules:
+
+| Mode | The rule about the explanation's code | A verified patch means |
+|---|---|---|
+| `adapted` | Use it, adjusted only as far as it takes to fit the file, with any import the change needs. | The fix works once adapted to the code. |
+| `literal` | Use it exactly as written, changing only indentation and position. Correct no name, field, argument, query, path or placeholder, and add no import the explanation does not mention. Carry out prose with the names it uses. | The fix works as written. |
+
+- Adapted mode can hide wrong specifics in an explanation: the patch writer
+  replaces a field or a variable that does not exist with the right one, and
+  the patch is verified. It bounds from above how often a fix is usable.
+- Literal mode can fail an explanation that a human reader would adapt without
+  a second thought, for example one whose code leaves out an import or uses a
+  placeholder name. It bounds from below how often a fix is usable.
+- Both bounds are approximate, because the patch writer is a model and may not
+  follow either set of rules.
+- An edit's path must be one of the files shown in both modes, so a wrong file
+  name in an explanation is the one thing literal mode cannot carry out.
+
+The control arm has no code to take literally and runs in adapted mode only.
+Each item records its `mode`. The patches file records the sha256 of each
+mode's prompt. An item with no `mode`, from a patches file written before there
+were two, counts as `adapted`.
 
 **Redacted text.** An edit's old text is copied from the sanitized source, so
 it can contain `[REDACTED]` where the real file has an email address, and would
@@ -316,8 +340,9 @@ be credited with what they verify beyond that.
 **Limits.**
 
 - A correct explanation can fail, because the patch writer can misapply it.
-- A wrong explanation can pass, because the patch writer can fix the bug
-  itself in spite of its instructions. The control arm bounds how often it
+- A wrong explanation can pass, because the patch writer can correct it in
+  adapted mode, or fix the bug itself in either mode in spite of its
+  instructions. The control arm bounds how often it
   does so with no diagnosis at all; a wrong explanation that points at the
   right code can still help it more than the control sentence does.
 - The fixtures are 15 synthetic bugs in one small app. The patch writer sees

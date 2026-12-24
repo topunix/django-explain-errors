@@ -44,25 +44,16 @@ from evals.run import (  # noqa: E402
     tally_generation,
 )
 
-# The explanation comes last, so that every call shares one cacheable prefix.
-# Keep the reply shape in sync with parse_patch_reply.
-PATCHER_PROMPT_TEMPLATE = """\
+# The explanation comes last, so that every call in a mode shares one cacheable
+# prefix. Keep the reply shape in sync with parse_patch_reply.
+_PROMPT_TEMPLATE = """\
 You turn an explanation of an error in a Django project into edits to the \
 project's files. The files and the explanation are below. Someone else wrote \
 the explanation; your job is to carry it out, not to improve on it.
 
 ## Rules
 
-- Make only the change the explanation describes, including any import that \
-change needs.
-- Where the explanation gives code for the change, use that code, adjusted \
-only as far as it takes to fit the file.
-- If the explanation offers alternatives, make the one it recommends, or the \
-first if it recommends none.
-- Fix nothing the explanation does not mention, even if you can see that it \
-is wrong.
-- If the explanation describes no concrete change, report no fix. Do not \
-work out a fix of your own.
+{rules}
 
 ## Reply format
 
@@ -91,6 +82,41 @@ To report no fix, respond with {{"fix_proposed": false, "edits": []}}.
 
 {explanation}
 """
+
+ADAPTED_RULES = """\
+- Make only the change the explanation describes, including any import that \
+change needs.
+- Where the explanation gives code for the change, use that code, adjusted \
+only as far as it takes to fit the file.
+- If the explanation offers alternatives, make the one it recommends, or the \
+first if it recommends none.
+- Fix nothing the explanation does not mention, even if you can see that it \
+is wrong.
+- If the explanation describes no concrete change, report no fix. Do not \
+work out a fix of your own."""
+
+LITERAL_RULES = """\
+- Make only the change the explanation describes. Add an import only if the \
+explanation mentions it.
+- Use the explanation's code exactly as written. Do not correct or \
+substitute any name, field, argument, query, path or placeholder, even if it \
+does not exist in the project.
+- Change nothing in that code but its indentation and its position in the file.
+- Where the explanation gives only prose, carry it out using the names the \
+explanation uses.
+- If the explanation offers alternatives, make the one it recommends, or the \
+first if it recommends none.
+- Fix nothing the explanation does not mention, even if you can see that it \
+is wrong.
+- If the explanation describes no concrete change, report no fix. Do not \
+work out a fix of your own."""
+
+# Two ways to carry out an explanation, told apart only by the prompt's rules.
+# See "The two modes" in evals/METHODOLOGY.md.
+PATCHER_PROMPT_TEMPLATES = {
+    "adapted": _PROMPT_TEMPLATE.replace("{rules}", ADAPTED_RULES),
+    "literal": _PROMPT_TEMPLATE.replace("{rules}", LITERAL_RULES),
+}
 
 # The control arm's whole "explanation": it names the request and nothing else.
 CONTROL_EXPLANATION_TEMPLATE = "The request {method} {url} fails."
@@ -136,9 +162,9 @@ def build_source_section():
     )
 
 
-def build_patcher_prompt(explanation, source_section):
+def build_patcher_prompt(mode, explanation, source_section):
     """Takes nothing that identifies the fixture, so nothing can leak."""
-    return PATCHER_PROMPT_TEMPLATE.format(source=source_section, explanation=explanation)
+    return PATCHER_PROMPT_TEMPLATES[mode].format(source=source_section, explanation=explanation)
 
 
 def parse_patch_reply(raw_text):
@@ -317,19 +343,20 @@ def _judge_answers(judgments):
 
 def plan_items(results):
     """One item per patch-writer call: each usable explanation in `results`,
-    then a control for each fixture and run index. The judge's answers come
-    along for the report, None where there is none.
+    once per mode, then a control for each fixture and run index. The judge's
+    answers come along for the report, None where there is none.
     """
     calls = results.get("calls") or []
     answers = _judge_answers(results.get("judgments") or [])
 
-    def plan(name, run_index, arm, explanation):
+    def plan(name, run_index, arm, mode, explanation):
         judged = answers.get((name, run_index, arm), {})
         return {
             "fixture": name,
             "group": FIXTURES_BY_NAME[name].group,
             "run_index": run_index,
             "arm": arm,
+            "mode": mode,
             "explanation": explanation,
             "judge_identifies_cause": judged.get("identifies_cause"),
             "judge_fix_would_work": judged.get("fix_would_work"),
@@ -339,11 +366,14 @@ def plan_items(results):
     for call in calls:
         if not is_generation_failure(call):
             arm = "rag_on" if call.get("rag_enabled") else "rag_off"
-            items.append(plan(call["fixture"], call.get("run_index"), arm, call["explanation"]))
+            for mode in PATCHER_PROMPT_TEMPLATES:
+                items.append(
+                    plan(call["fixture"], call.get("run_index"), arm, mode, call["explanation"])
+                )
     for name, run_index in dict.fromkeys((c["fixture"], c.get("run_index")) for c in calls):
         fixture = FIXTURES_BY_NAME[name]
         explanation = CONTROL_EXPLANATION_TEMPLATE.format(method=fixture.method, url=fixture.url)
-        items.append(plan(name, run_index, "control", explanation))
+        items.append(plan(name, run_index, "control", "adapted", explanation))
     return items
 
 
@@ -354,7 +384,7 @@ def write_patches(results, results_name, model, complete):
     items = plan_items(results)
     print(f"Asking {model} for {len(items)} patches...")
     for item in items:
-        prompt = build_patcher_prompt(item["explanation"], source_section)
+        prompt = build_patcher_prompt(item["mode"], item["explanation"], source_section)
         item.update(restore_record(write_patch(complete, prompt), sources))
     print(dict(Counter(item["status"] for item in items)))
     return {
@@ -363,9 +393,10 @@ def write_patches(results, results_name, model, complete):
         "source_generation": tally_generation(results.get("calls") or []),
         "git_sha": _git_sha(),
         "patcher_model": model,
-        "patcher_prompt_sha256": hashlib.sha256(
-            PATCHER_PROMPT_TEMPLATE.encode("utf-8")
-        ).hexdigest(),
+        "patcher_prompt_sha256": {
+            mode: hashlib.sha256(template.encode("utf-8")).hexdigest()
+            for mode, template in PATCHER_PROMPT_TEMPLATES.items()
+        },
         "fixture_app_sha256": fixture_app_digest(),
         "items": items,
     }
@@ -406,8 +437,10 @@ def verify_patches(patches):
             "The patches were written for another version of evals/fixture_app/ "
             f"(sha256 {patches['fixture_app_sha256']}, now {digest}). Run the patch stage again."
         )
+    # Files from before there were two modes name none.
+    items = [{"mode": "adapted", **item} for item in patches["items"]]
     with ThreadPoolExecutor(max_workers=os.cpu_count() or 1) as pool:
-        items = list(pool.map(verify_item, patches["items"]))
+        items = list(pool.map(verify_item, items))
     return {
         **patches,
         "verify_git_sha": _git_sha(),

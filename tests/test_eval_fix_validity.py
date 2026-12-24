@@ -16,7 +16,7 @@ import openai
 
 from evals.fix_validity import (
     PATCHER_MAX_TOKENS,
-    PATCHER_PROMPT_TEMPLATE,
+    PATCHER_PROMPT_TEMPLATES,
     WEAK_ORACLES,
     build_report,
     build_source_section,
@@ -89,7 +89,13 @@ def _judgment(fixture, run_index=0, rag_on_is_a=True, rag_on=(True, True), rag_o
 
 
 def _item(
-    name="bad_lookup", arm="rag_on", status="proposed", explained=None, would_work=None, **fields
+    name="bad_lookup",
+    arm="rag_on",
+    status="proposed",
+    explained=None,
+    would_work=None,
+    mode="adapted",
+    **fields,
 ):
     """An item as the patch stage writes it, or as the verify stage does when
     `fields` has a verdict.
@@ -99,6 +105,7 @@ def _item(
         "group": FIXTURES_BY_NAME[name].group,
         "run_index": 0,
         "arm": arm,
+        "mode": mode,
         "judge_identifies_cause": explained,
         "judge_fix_would_work": would_work,
         "status": status,
@@ -136,14 +143,40 @@ class PatcherPromptTest(unittest.TestCase):
             items = write_patches({"calls": calls}, "r.json", "m", complete)["items"]
         cls.source = build_source_section()
         cls.prompts = {
-            (item["fixture"], item["arm"]): prompt for item, prompt in zip(items, prompts)
+            (item["fixture"], item["arm"], item["mode"]): prompt
+            for item, prompt in zip(items, prompts)
         }
 
-    def test_every_fixture_has_a_prompt_per_arm(self):
-        self.assertEqual(len(self.prompts), 3 * len(FIXTURES))
+    def test_every_fixture_has_a_prompt_per_arm_and_mode(self):
+        rows = [
+            ("rag_on", "adapted"),
+            ("rag_on", "literal"),
+            ("rag_off", "adapted"),
+            ("rag_off", "literal"),
+            ("control", "adapted"),
+        ]
+        self.assertEqual(
+            set(self.prompts), {(fixture.name, *row) for fixture in FIXTURES for row in rows}
+        )
+
+    def test_adapted_prompt_is_the_one_the_first_run_used(self):
+        # The patcher_prompt_sha256 in the results of run 51684101808.
+        self.assertEqual(
+            hashlib.sha256(PATCHER_PROMPT_TEMPLATES["adapted"].encode("utf-8")).hexdigest(),
+            "d67064d24b589a5700ca8a218ca62b660cfc8f1f3b3063551910bd978c212b2b",
+        )
+
+    def test_modes_differ_only_in_their_rules(self):
+        prompts = [self.prompts["bad_lookup", "rag_on", mode] for mode in ("adapted", "literal")]
+        rules = [prompt.split("## Rules\n")[1].split("## Reply format\n")[0] for prompt in prompts]
+        self.assertNotIn("Use the explanation's code exactly as written.", rules[0])
+        self.assertIn("Use the explanation's code exactly as written.", rules[1])
+        self.assertEqual(
+            prompts[0].replace(rules[0], "<rules>"), prompts[1].replace(rules[1], "<rules>")
+        )
 
     def test_prompt_leaks_nothing_about_the_fixture(self):
-        for (name, arm), prompt in self.prompts.items():
+        for (name, arm, mode), prompt in self.prompts.items():
             fixture = FIXTURES_BY_NAME[name]
             # Checked without the arm's own explanation, whose sentinel here
             # is built from the fixture's name.
@@ -156,9 +189,9 @@ class PatcherPromptTest(unittest.TestCase):
                 "exception": fixture.expected_exception,
             }
             for label, text in forbidden.items():
-                with self.subTest(fixture=name, arm=arm, forbidden=label):
+                with self.subTest(fixture=name, arm=arm, mode=mode, forbidden=label):
                     self.assertNotIn(text, prompt)
-            with self.subTest(fixture=name, arm=arm, forbidden="fix location"):
+            with self.subTest(fixture=name, arm=arm, mode=mode, forbidden="fix location"):
                 # Two locations are a bare file path, which is also the
                 # heading of that file in every fixture's prompt.
                 self.assertNotIn(fixture.expected_fix_location, prompt.replace(self.source, ""))
@@ -167,27 +200,31 @@ class PatcherPromptTest(unittest.TestCase):
 
     def test_only_the_explanation_differs_between_prompts(self):
         without_explanation = {
-            prompt[: prompt.rindex("## Explanation")] for prompt in self.prompts.values()
+            (mode, prompt[: prompt.rindex("## Explanation")])
+            for (_, _, mode), prompt in self.prompts.items()
         }
-        self.assertEqual(len(without_explanation), 1)
-        for (name, arm), prompt in self.prompts.items():
+        self.assertEqual(len(without_explanation), len(PATCHER_PROMPT_TEMPLATES))
+        for (name, arm, _), prompt in self.prompts.items():
             if arm != "control":
                 self.assertTrue(prompt.endswith(f"## Explanation\n\nsentinel-{arm}-{name}\n"))
 
     def test_nothing_from_the_oracles_or_their_fixes(self):
-        prompt = self.prompts["bad_lookup", "rag_on"]
-        for fixes in FIXES.values():
-            for edit in [*fixes.known_good, *fixes.alternative, *fixes.swallow]:
-                self.assertNotIn(edit.new, prompt)
-        for module in ("oracles.py", "oracle_fixes.py"):
-            for line in (REPO_ROOT / "evals" / module).read_text(encoding="utf-8").splitlines():
-                if len(line.strip()) > 25:
-                    self.assertNotIn(line.strip(), prompt)
+        for mode in PATCHER_PROMPT_TEMPLATES:
+            prompt = self.prompts["bad_lookup", "rag_on", mode]
+            for fixes in FIXES.values():
+                for edit in [*fixes.known_good, *fixes.alternative, *fixes.swallow]:
+                    self.assertNotIn(edit.new, prompt)
+            for module in ("oracles.py", "oracle_fixes.py"):
+                source = (REPO_ROOT / "evals" / module).read_text(encoding="utf-8")
+                for line in source.splitlines():
+                    if len(line.strip()) > 25:
+                        self.assertNotIn(line.strip(), prompt)
 
     def test_control_prompt_names_the_request_and_no_other_fixture_field(self):
         for fixture in FIXTURES:
             with self.subTest(fixture=fixture.name):
-                explanation = self.prompts[fixture.name, "control"].split("## Explanation\n\n")[1]
+                prompt = self.prompts[fixture.name, "control", "adapted"]
+                explanation = prompt.split("## Explanation\n\n")[1]
                 self.assertEqual(
                     explanation, f"The request {fixture.method} {fixture.url} fails.\n"
                 )
@@ -483,12 +520,24 @@ class PlanItemsTest(unittest.TestCase):
             for item in plan_items(results)
         }
 
-    def test_one_item_per_usable_explanation_and_one_control_per_run(self):
+    def test_one_item_per_usable_explanation_and_mode_and_one_control_per_run(self):
         calls = [_call(self.fixture, on, run) for on in (False, True) for run in (0, 1)]
         calls[0].update(explanation=None, generation_failed=True)
         self.assertEqual(
-            [(item["arm"], item["run_index"]) for item in plan_items({"calls": calls})],
-            [("rag_off", 1), ("rag_on", 0), ("rag_on", 1), ("control", 0), ("control", 1)],
+            [
+                (item["arm"], item["run_index"], item["mode"])
+                for item in plan_items({"calls": calls})
+            ],
+            [
+                ("rag_off", 1, "adapted"),
+                ("rag_off", 1, "literal"),
+                ("rag_on", 0, "adapted"),
+                ("rag_on", 0, "literal"),
+                ("rag_on", 1, "adapted"),
+                ("rag_on", 1, "literal"),
+                ("control", 0, "adapted"),
+                ("control", 1, "adapted"),
+            ],
         )
 
     def test_judge_answers_follow_the_side_and_not_the_letter(self):
@@ -526,7 +575,7 @@ class PlanItemsTest(unittest.TestCase):
         call = {"fixture": "bad_lookup", "rag_enabled": True, "explanation": "Use annotate()."}
         judgment = {"fixture": "bad_lookup", "rag_on_is_a": True}
         items = plan_items({"calls": [call], "judgments": [judgment]})
-        self.assertEqual([item["arm"] for item in items], ["rag_on", "control"])
+        self.assertEqual([item["arm"] for item in items], ["rag_on", "rag_on", "control"])
         self.assertIsNone(items[0]["judge_identifies_cause"])
 
 
@@ -538,7 +587,7 @@ class WritePatchesTest(unittest.TestCase):
         with patch("builtins.print"):
             patches = write_patches(results, "r.json", "m", lambda prompt: _response(FIX_REPLY))
         items = patches.pop("items")
-        self.assertEqual([item["status"] for item in items], ["proposed"] * 2)
+        self.assertEqual([item["status"] for item in items], ["proposed"] * 3)
         self.assertEqual(
             patches,
             {
@@ -547,9 +596,10 @@ class WritePatchesTest(unittest.TestCase):
                 "source_generation": {"failures": 0, "calls": 1},
                 "git_sha": _git_sha(),
                 "patcher_model": "m",
-                "patcher_prompt_sha256": hashlib.sha256(
-                    PATCHER_PROMPT_TEMPLATE.encode("utf-8")
-                ).hexdigest(),
+                "patcher_prompt_sha256": {
+                    mode: hashlib.sha256(template.encode("utf-8")).hexdigest()
+                    for mode, template in PATCHER_PROMPT_TEMPLATES.items()
+                },
                 "fixture_app_sha256": fixture_app_digest(),
             },
         )
@@ -558,14 +608,14 @@ class WritePatchesTest(unittest.TestCase):
     def test_edits_are_stored_for_the_real_files_and_as_the_reply_had_them(self):
         edit = {"path": "seed.py", "old": RestoreRedactedTest.SECOND + "\n", "new": ""}
         partial = {**edit, "old": RestoreRedactedTest.SECOND.strip() + "\n"}
-        replies = [
+        replies = [_response(NO_FIX_REPLY)] + [
             _response(json.dumps({"fix_proposed": True, "edits": [reply]}))
-            for reply in (edit, partial)
+            for reply in (partial, edit)
         ]
         results = {"calls": [_call(FIXTURES_BY_NAME["non_unique_get"], True)]}
         with patch("builtins.print"):
-            patches = write_patches(results, "r.json", "m", lambda prompt: replies.pop(0))
-        restored, blocked = patches["items"]
+            patches = write_patches(results, "r.json", "m", lambda prompt: replies.pop())
+        restored, blocked, _ = patches["items"]
         self.assertEqual(
             restored["edits"], [{**edit, "old": RestoreRedactedTest.REAL_SECOND + "\n"}]
         )
@@ -657,6 +707,13 @@ class VerifyPatchesTest(unittest.TestCase):
         with patch("evals.fix_validity.run_oracle") as run_oracle:
             self.assertEqual(verify_patches(_patches(items))["items"], items)
         run_oracle.assert_not_called()
+
+    def test_item_without_a_mode_is_adapted(self):
+        old = _item(status="no_fix_proposed")
+        del old["mode"]
+        items = [old, _item(status="no_fix_proposed", mode="literal")]
+        verified = verify_patches(_patches(items))["items"]
+        self.assertEqual([item["mode"] for item in verified], ["adapted", "literal"])
 
     def test_other_fixture_app_refuses_to_run(self):
         with patch("evals.fix_validity.run_oracle") as run_oracle:
@@ -824,19 +881,26 @@ class EndToEndTest(unittest.TestCase):
         self.assertEqual(verified["patcher_model"], "patcher-test-model")
         self.assertEqual(verified["verify_git_sha"], _git_sha())
         self.assertEqual(
-            {(item["fixture"], item["arm"]): item.get("verified") for item in verified["items"]},
             {
-                ("bad_lookup", "rag_on"): True,
-                ("bad_lookup", "rag_off"): False,
-                ("bad_lookup", "control"): None,
-                ("url_name_typo", "rag_on"): True,
-                ("url_name_typo", "rag_off"): False,
-                ("url_name_typo", "control"): None,
+                (item["fixture"], item["arm"], item["mode"]): item.get("verified")
+                for item in verified["items"]
+            },
+            {
+                ("bad_lookup", "rag_on", "adapted"): True,
+                ("bad_lookup", "rag_on", "literal"): True,
+                ("bad_lookup", "rag_off", "adapted"): False,
+                ("bad_lookup", "rag_off", "literal"): False,
+                ("bad_lookup", "control", "adapted"): None,
+                ("url_name_typo", "rag_on", "adapted"): True,
+                ("url_name_typo", "rag_on", "literal"): True,
+                ("url_name_typo", "rag_off", "adapted"): False,
+                ("url_name_typo", "rag_off", "literal"): False,
+                ("url_name_typo", "control", "adapted"): None,
             },
         )
         arms = verified["report"]["arms"]
-        self.assertEqual(arms["rag_on"]["all"]["verified"], 2)
-        self.assertEqual(arms["rag_on"]["all"]["explained_unknown"], 1)
+        self.assertEqual(arms["rag_on"]["all"]["verified"], 4)
+        self.assertEqual(arms["rag_on"]["all"]["explained_unknown"], 2)
         self.assertEqual(arms["control"]["all"]["fix_proposed"], 0)
         # Nothing but the report, which the workflow copies to its summary.
         self.assertEqual(printed, format_report(verified) + "\n")

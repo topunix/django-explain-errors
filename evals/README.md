@@ -253,9 +253,11 @@ python evals/fix_validity.py verify \
   --out evals/results/fix_validity/results.json
 ```
 
-1. `patch` calls the API: once per usable explanation, plus once per fixture
-   and run index for the control arm. That is 135 calls for a `--runs 3`
-   results file, made one at a time. It never applies or runs a patch.
+1. `patch` calls the API: twice per usable explanation, once in each mode, plus
+   once per fixture and run index for the control arm. That is 225 calls for a
+   `--runs 3` results file, made one at a time. It never applies or runs a
+   patch. In `adapted` mode the patch writer may fit the explanation's code to
+   the project; in `literal` mode it must use that code exactly as written.
 2. `verify` needs no API key and no network. It applies each patch to a
    temporary copy of the fixture app, runs that fixture's oracle, prints the
    report and writes it, with every item, to `--out`. It refuses to run if
