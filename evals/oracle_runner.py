@@ -11,13 +11,16 @@ every patched copy needs its own. No API is called: the explain_errors
 middleware is removed and the subprocess inherits only the environment
 variables in ENV_ALLOWLIST.
 """
+import glob
 import json
 import os
 import shutil
+import signal
 import site
 import subprocess
 import sys
 import tempfile
+import time
 from collections import namedtuple
 from pathlib import Path
 
@@ -26,6 +29,7 @@ REPO_ROOT = EVALS_DIR.parent
 FIXTURE_APP_DIR = EVALS_DIR / "fixture_app"
 
 TIMEOUT_SECONDS = 30
+KILL_SECONDS = 5
 
 # The only variables the subprocess inherits, each only if it is set. Nothing
 # else in the parent's environment reaches the patched app.
@@ -71,7 +75,8 @@ def run_oracle(name, edits=(), timeout=TIMEOUT_SECONDS):
     """Return the OracleResult for fixture `name` with `edits` applied.
 
     A patched app that crashes or outlives `timeout` is a failed oracle with
-    a reason. Edits that do not apply raise EditError.
+    a reason. Edits that do not apply raise EditError. Processes the patched
+    app started are killed before this returns.
     """
     with tempfile.TemporaryDirectory(prefix="oracle-") as work_dir:
         work_dir = Path(work_dir)
@@ -88,22 +93,24 @@ def run_oracle(name, edits=(), timeout=TIMEOUT_SECONDS):
         # pipe, so a process the app leaves behind cannot block the runner.
         result_path = work_dir / "result.json"
         output_path = work_dir / "output.txt"
-        with open(output_path, "wb") as output:
+        with open(output_path, "wb") as output, subprocess.Popen(
+            [
+                sys.executable, "-m", "evals.oracle_runner",
+                name, str(app_dir), str(result_path),
+            ],
+            cwd=str(work_dir),
+            env=_child_env(work_dir),
+            stdin=subprocess.DEVNULL,
+            stdout=output,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,  # ignored on Windows
+        ) as proc:
             try:
-                proc = subprocess.run(
-                    [
-                        sys.executable, "-m", "evals.oracle_runner",
-                        name, str(app_dir), str(result_path),
-                    ],
-                    cwd=str(work_dir),
-                    env=_child_env(work_dir),
-                    stdin=subprocess.DEVNULL,
-                    stdout=output,
-                    stderr=subprocess.STDOUT,
-                    timeout=timeout,
-                )
+                proc.wait(timeout)
             except subprocess.TimeoutExpired:
                 return OracleResult(False, f"timed out after {timeout} seconds")
+            finally:
+                _kill_run(proc, work_dir)
 
         try:
             passed, reason = json.loads(result_path.read_text(encoding="utf-8"))
@@ -129,6 +136,50 @@ def _child_env(work_dir):
     env["PYTHONPATH"] = str(REPO_ROOT)
     env["DJANGO_SETTINGS_MODULE"] = "settings"
     return env
+
+
+def _kill_run(proc, work_dir):
+    """Kill `proc` and every process it started, whether or not it has exited.
+
+    Its process group covers most of them. On Linux, one that moved to a
+    session of its own is found by the environment it inherited, which names
+    this run's directory. On Windows only `proc` itself is killed.
+    """
+    if os.name == "nt":
+        proc.kill()
+        return
+    deadline = time.monotonic() + KILL_SECONDS
+    while True:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass  # nothing left to kill; macOS reports that as PermissionError
+        # Looked up again after each kill, because a process can start another
+        # before it dies.
+        pids = _pids_started_by_run(work_dir)
+        if not pids or time.monotonic() > deadline:
+            return
+        for pid in pids:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        time.sleep(0.01)
+
+
+def _pids_started_by_run(work_dir):
+    """The live processes whose environment names `work_dir`. Zombies do not
+    count: theirs reads as empty. Always an empty list without a Linux /proc.
+    """
+    pids = []
+    for path in glob.glob("/proc/[0-9]*/environ"):
+        try:
+            environ = Path(path).read_bytes()
+        except OSError:
+            continue  # it exited, or belongs to another user
+        if os.fsencode(work_dir) in environ:
+            pids.append(int(Path(path).parent.name))
+    return pids
 
 
 def _child_main(name, app_dir, result_path):

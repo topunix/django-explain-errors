@@ -9,9 +9,11 @@ import hashlib
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -80,6 +82,12 @@ def _fixture_app_files():
         for path in sorted(FIXTURE_APP_DIR.rglob("*"))
         if path.is_file()
     }
+
+
+def _is_running(pid):
+    """False for a zombie: it has exited and only waits to be reaped."""
+    stat = subprocess.run(["ps", "-o", "stat=", "-p", pid], capture_output=True, text=True).stdout
+    return bool(stat.strip()) and not stat.startswith("Z")
 
 
 class OracleRegistryTest(unittest.TestCase):
@@ -229,6 +237,42 @@ class OracleRunnerTest(unittest.TestCase):
         )
         self.assertFalse(passed)
         self.assertEqual(reason, "timed out after 3 seconds")
+
+    @unittest.skipIf(os.name == "nt", "the runner has no process group to stop on Windows")
+    def test_processes_the_app_started_do_not_outlive_the_run(self):
+        # An empty environment leaves only the process group to find it by.
+        children = ['subprocess.Popen(["sleep", "60"], env={})']
+        if sys.platform == "linux":
+            # Outside the process group, so only its environment gives it away.
+            children.append('subprocess.Popen(["sleep", "60"], start_new_session=True)')
+        endings = {
+            "timeout": ("    import time\n    time.sleep(60)\n", "timed out after 5 seconds"),
+            "normal exit": ("", "HTTP 500"),
+        }
+        for ending, (code, expected_reason) in endings.items():
+            with self.subTest(ending=ending), tempfile.TemporaryDirectory() as tmp:
+                pid_file = Path(tmp) / "pids"
+                passed, reason = self._run_with_view_code(
+                    "    import subprocess\n"
+                    f"    children = [{', '.join(children)}]\n"
+                    f'    with open({str(pid_file)!r}, "w") as pid_file:\n'
+                    "        print(*[child.pid for child in children], file=pid_file)\n"
+                    + code,
+                    timeout=5 if ending == "timeout" else TIMEOUT_SECONDS,
+                )
+                pids = pid_file.read_text().split()
+                # A killed process can take a moment to go.
+                deadline = time.monotonic() + 2
+                while (running := [pid for pid in pids if _is_running(pid)]):
+                    if time.monotonic() > deadline:
+                        break
+                    time.sleep(0.05)
+                for pid in running:
+                    os.kill(int(pid), signal.SIGKILL)
+                self.assertFalse(passed)
+                self.assertIn(expected_reason, reason)
+                self.assertEqual(len(pids), len(children))
+                self.assertEqual(running, [])
 
     def test_app_that_crashes_is_a_failed_oracle(self):
         passed, reason = run_oracle(
