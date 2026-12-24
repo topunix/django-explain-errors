@@ -293,21 +293,20 @@ def _restore_edit(path, old, new, start, real, sanitized):
     if old in real:
         return old, new  # copied from text that was not redacted
 
-    old_lines = old.split("\n")
-    originals = defaultdict(list)  # {redacted line: the real lines it stands for, in order}
     first = sanitized.count("\n", 0, start)
-    for i, line in enumerate(old_lines):
-        real_line, sanitized_line = real_lines[first + i], sanitized_lines[first + i]
+    originals = defaultdict(list)  # {redacted line: the real lines it stands for, in order}
+    old_lines = []
+    matched = zip(old.split("\n"), real_lines[first:], sanitized_lines[first:])
+    for number, (line, real_line, sanitized_line) in enumerate(matched, first + 1):
         # An empty `line` is only the line break before or after the match.
-        if not line or real_line == sanitized_line:
-            continue
-        if line != sanitized_line:
-            raise RedactionError(
-                f"{path}: text to replace covers only part of redacted line {first + i + 1}: "
-                f"{old!r}"
-            )
-        old_lines[i] = real_line
-        originals[line].append(real_line)
+        if line and real_line != sanitized_line:
+            if line != sanitized_line:
+                raise RedactionError(
+                    f"{path}: text to replace covers only part of redacted line {number}: {old!r}"
+                )
+            originals[line].append(real_line)
+            line = real_line
+        old_lines.append(line)
 
     new_lines = new.split("\n")
     for i, line in enumerate(new_lines):
@@ -464,12 +463,12 @@ def build_report(items):
         label: [item for item in items if (item["arm"], item["mode"]) == row]
         for label, row in REPORT_ROWS.items()
     }
-    answered = {label: _answered(row_items) for label, row_items in rows.items()}
+    counted = {label: _not_excluded(row_items) for label, row_items in rows.items()}
     fixtures = {}
     for name in FIXTURES_BY_NAME:
         counts = {
             label: _verified_of([item for item in row_items if item["fixture"] == name])
-            for label, row_items in answered.items()
+            for label, row_items in counted.items()
         }
         if any(count["attempted"] for count in counts.values()):
             fixtures[name] = {"weak_oracle": name in WEAK_ORACLES, **counts}
@@ -486,13 +485,13 @@ def build_report(items):
         "fixtures": fixtures,
         "judge_vs_oracle": {
             label: _judge_vs_oracle(row_items)
-            for label, row_items in answered.items()
+            for label, row_items in counted.items()
             if label != "control"
         },
     }
 
 
-def _answered(items):
+def _not_excluded(items):
     return [item for item in items if item["status"] not in EXCLUDED_STATUSES]
 
 
@@ -509,20 +508,20 @@ def _verified_of(items):
 
 
 def _tally_row(label, items):
-    answered = _answered(items)
-    applied = [item for item in answered if item["status"] == "patch_applied"]
-    explained = Counter(item["judge_identifies_cause"] for item in answered)
+    counted = _not_excluded(items)
+    applied = [item for item in counted if item["status"] == "patch_applied"]
+    explained = Counter(item["judge_identifies_cause"] for item in counted)
     return {
-        "explanations": len(answered),
+        "explanations": len(counted),
         # None: the judge never sees the control arm.
         "explained": None if label == "control" else explained[True],
         "explained_unknown": None if label == "control" else explained[None],
-        "fix_proposed": sum(item["status"] != "no_fix_proposed" for item in answered),
+        "fix_proposed": sum(item["status"] != "no_fix_proposed" for item in counted),
         "patch_applied": len(applied),
         "does_not_parse": sum(map(_does_not_parse, applied)),
         # Results files from before this was recorded have no answer.
         "does_not_parse_unknown": sum(item.get("parses") is None for item in applied),
-        "verified": sum(map(_is_verified, answered)),
+        "verified": sum(map(_is_verified, counted)),
         **{status: sum(item["status"] == status for item in items) for status in EXCLUDED_STATUSES},
     }
 
