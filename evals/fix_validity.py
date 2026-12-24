@@ -7,6 +7,11 @@ for what they can and cannot show.
 
 asks a model, the patch writer, to turn each explanation in a results file
 into edits. It needs the API key and never runs what the model wrote.
+
+    python evals/fix_validity.py verify --patches FILE --out FILE
+
+applies each patch to a copy of the fixture app, runs that fixture's oracle
+and prints the report. It needs no API key and no network.
 """
 import argparse
 import hashlib
@@ -15,6 +20,7 @@ import os
 import sys
 import time
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -23,7 +29,11 @@ if str(REPO_ROOT) not in sys.path:  # run as a script
 
 from evals.fixtures import FIXTURES_BY_NAME  # noqa: E402
 from evals.judge import MAX_ATTEMPTS, create_with_retry, format_source_section  # noqa: E402
-from evals.oracle_runner import fixture_app_digest, fixture_app_sources  # noqa: E402
+from evals.oracle_runner import (  # noqa: E402
+    fixture_app_digest,
+    fixture_app_sources,
+    run_oracle,
+)
 from evals.run import (  # noqa: E402
     _git_sha,
     _setup_django,
@@ -87,6 +97,12 @@ PATCHER_MAX_TOKENS = 16000
 PATCHER_TIMEOUT_SECONDS = 120
 
 EDIT_KEYS = ("path", "old", "new")
+
+ARMS = ("rag_on", "rag_off", "control")
+
+# A fix that swallows the exception and returns some text passes these. See
+# "Fix-validity oracles" in evals/METHODOLOGY.md.
+WEAK_ORACLES = ("none_attribute", "missing_profile", "missing_post_key")
 
 
 def build_source_section():
@@ -274,6 +290,175 @@ def write_patches(results, results_name, model, complete):
     }
 
 
+def verify_item(item):
+    """Return `item` with its patch tried out. An item with no patch comes back
+    unchanged. Never raises, so that no one patch can stop the batch.
+    """
+    if item["status"] != "proposed":
+        return item
+    edits = [[edit[key] for key in EDIT_KEYS] for edit in item["edits"]]
+    try:
+        verified, reason = run_oracle(item["fixture"], edits)
+    except ValueError as exc:
+        # EditError, or text no file can hold: a NUL in a path, half a surrogate pair.
+        return {**item, "status": "patch_failed", "reason": str(exc)}
+    except Exception as exc:
+        verified, reason = False, f"the oracle runner failed: {exc!r}"
+    return {**item, "status": "patch_applied", "verified": verified, "reason": reason}
+
+
+def verify_patches(patches):
+    """Stage 2. Return the contents of the results file: `patches` with every
+    item tried out, plus the report's counts.
+    """
+    digest = fixture_app_digest()
+    if patches["fixture_app_sha256"] != digest:
+        raise SystemExit(
+            "The patches were written for another version of evals/fixture_app/ "
+            f"(sha256 {patches['fixture_app_sha256']}, now {digest}). Run the patch stage again."
+        )
+    with ThreadPoolExecutor(max_workers=os.cpu_count() or 1) as pool:
+        items = list(pool.map(verify_item, patches["items"]))
+    return {
+        **patches,
+        "verify_git_sha": _git_sha(),
+        "items": items,
+        "report": build_report(items),
+    }
+
+
+def build_report(items):
+    """Raw counts for the report. Items the patch writer failed on are counted
+    in `patcher_failed` and nowhere else.
+    """
+    answered = [item for item in items if item["status"] != "patcher_failed"]
+    fixtures = {}
+    for name in FIXTURES_BY_NAME:
+        of_fixture = [item for item in answered if item["fixture"] == name]
+        if of_fixture:
+            fixtures[name] = {
+                "weak_oracle": name in WEAK_ORACLES,
+                **{arm: _verified_of([i for i in of_fixture if i["arm"] == arm]) for arm in ARMS},
+            }
+    return {
+        "arms": {
+            arm: {
+                group: _tally_arm(
+                    arm,
+                    [i for i in items if i["arm"] == arm and group in (i["group"], "all")],
+                )
+                for group in ("A", "B", "all")
+            }
+            for arm in ARMS
+        },
+        "fixtures": fixtures,
+        "judge_vs_oracle": {
+            arm: _judge_vs_oracle([item for item in answered if item["arm"] == arm])
+            for arm in ("rag_on", "rag_off")
+        },
+    }
+
+
+def _is_verified(item):
+    return item.get("verified") is True
+
+
+def _verified_of(items):
+    return {"verified": sum(map(_is_verified, items)), "attempted": len(items)}
+
+
+def _tally_arm(arm, items):
+    answered = [item for item in items if item["status"] != "patcher_failed"]
+    explained = Counter(item["judge_identifies_cause"] for item in answered)
+    return {
+        "explanations": len(answered),
+        # None: the judge never sees the control arm.
+        "explained": None if arm == "control" else explained[True],
+        "explained_unknown": None if arm == "control" else explained[None],
+        "fix_proposed": sum(item["status"] != "no_fix_proposed" for item in answered),
+        "patch_applied": sum(item["status"] == "patch_applied" for item in answered),
+        "verified": sum(map(_is_verified, answered)),
+        "patcher_failed": len(items) - len(answered),
+    }
+
+
+def _judge_vs_oracle(items):
+    """The judge's fix_would_work against the oracle. An explanation that led
+    to no applied patch counts as not verified.
+    """
+    counts = Counter((item["judge_fix_would_work"], _is_verified(item)) for item in items)
+    return {
+        "judge_yes": {"verified": counts[True, True], "not_verified": counts[True, False]},
+        "judge_no": {"verified": counts[False, True], "not_verified": counts[False, False]},
+        "judge_unknown": counts[None, True] + counts[None, False],
+    }
+
+
+def format_report(results):
+    """The report as Markdown, for a terminal and for a workflow summary."""
+    report = results["report"]
+    generation = results["source_generation"]
+    lines = [
+        "## Fix validity",
+        "",
+        f"- Source results: `{results['source_results']}`, git SHA `{results['source_git_sha']}`",
+        f"- Patch writer: `{results['patcher_model']}`, git SHA `{results['git_sha']}`",
+        f"- Calls in the source results with no explanation to patch: {generation['failures']} "
+        f"of {generation['calls']}",
+        "",
+        "Raw counts. `Explained` is the judge's `identifies_cause` and is provisional: the "
+        "judge is not calibrated. Items the patch writer failed on are counted in the last "
+        "column only.",
+        "",
+        "| Arm | Group | Explanations | Explained (provisional) | Fix proposed | Patch applied "
+        "| Verified | Patcher failed (excluded) |",
+        "|---|---|---|---|---|---|---|---|",
+    ]
+    for arm, groups in report["arms"].items():
+        for group, row in groups.items():
+            explained = "n/a"
+            if row["explained"] is not None:
+                explained = f"{row['explained']} ({row['explained_unknown']} unknown)"
+            lines.append(
+                f"| {arm} | {group} | {row['explanations']} | {explained} "
+                f"| {row['fix_proposed']} | {row['patch_applied']} | {row['verified']} "
+                f"| {row['patcher_failed']} |"
+            )
+
+    lines += [
+        "",
+        "### Verified out of attempted, per fixture",
+        "",
+        "| Fixture | " + " | ".join(ARMS) + " |",
+        "|---" * (1 + len(ARMS)) + "|",
+    ]
+    for name, row in report["fixtures"].items():
+        cells = [f"{row[arm]['verified']} of {row[arm]['attempted']}" for arm in ARMS]
+        weak = " (weak oracle)" if row["weak_oracle"] else ""
+        lines.append(f"| `{name}`{weak} | " + " | ".join(cells) + " |")
+    lines += [
+        "",
+        "Attempted counts every explanation the patch writer answered. A weak oracle also "
+        "passes a fix that swallows the exception and returns some text.",
+        "",
+        "### Judge versus oracle",
+        "",
+        "The judge's `fix_would_work` against the oracle. A disagreement can come from the "
+        "patch writer as well as from the judge.",
+        "",
+        "| Arm | Judge says | Verified | Not verified |",
+        "|---|---|---|---|",
+    ]
+    for arm, table in report["judge_vs_oracle"].items():
+        for answer, row in (("would work", table["judge_yes"]), ("would not", table["judge_no"])):
+            lines.append(f"| {arm} | {answer} | {row['verified']} | {row['not_verified']} |")
+    unknown = ", ".join(
+        f"{arm} {table['judge_unknown']}" for arm, table in report["judge_vs_oracle"].items()
+    )
+    lines += ["", f"Not in the table, because the judge gave no answer: {unknown}."]
+    return "\n".join(lines)
+
+
 def get_patcher_model():
     """EVAL_PATCHER_MODEL, or the generator's model when unset or empty."""
     from django.conf import settings
@@ -288,6 +473,12 @@ def _patch_command(args):
     return write_patches(results, args.results.name, model, make_patch_writer(model))
 
 
+def _verify_command(args):
+    results = verify_patches(json.loads(args.patches.read_text(encoding="utf-8")))
+    print(format_report(results))
+    return results
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
@@ -296,7 +487,10 @@ def main(argv=None):
     patch = stages.add_parser("patch", help="turn explanations into edits (calls the API)")
     patch.add_argument("--results", type=Path, required=True, help="a file evals/run.py wrote")
     patch.set_defaults(command=_patch_command)
-    for stage in (patch,):
+    verify = stages.add_parser("verify", help="try each patch and print the report")
+    verify.add_argument("--patches", type=Path, required=True, help="a file the patch stage wrote")
+    verify.set_defaults(command=_verify_command)
+    for stage in (patch, verify):
         stage.add_argument("--out", type=Path, required=True, help="the JSON file to write")
     args = parser.parse_args(argv)
 

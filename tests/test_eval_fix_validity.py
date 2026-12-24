@@ -4,6 +4,10 @@ No network and no API calls: every patch-writer reply is scripted.
 """
 import hashlib
 import json
+import os
+import subprocess
+import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -13,16 +17,20 @@ import openai
 from evals.fix_validity import (
     PATCHER_MAX_TOKENS,
     PATCHER_PROMPT_TEMPLATE,
+    WEAK_ORACLES,
+    build_report,
     build_source_section,
+    format_report,
     get_patcher_model,
     make_patch_writer,
     parse_patch_reply,
     plan_items,
+    verify_patches,
     write_patch,
     write_patches,
 )
 from evals.fixtures import FIXTURES, FIXTURES_BY_NAME
-from evals.oracle_fixes import FIXES
+from evals.oracle_fixes import FIXES, VIEWS
 from evals.oracle_runner import FIXTURE_APP_DIR, fixture_app_digest
 from evals.run import _git_sha
 
@@ -75,6 +83,38 @@ def _judgment(fixture, run_index=0, rag_on_is_a=True, rag_on=(True, True), rag_o
         "rag_on_is_a": rag_on_is_a,
         "a": on if rag_on_is_a else off,
         "b": off if rag_on_is_a else on,
+    }
+
+
+def _item(
+    name="bad_lookup", arm="rag_on", status="proposed", explained=None, would_work=None, **fields
+):
+    """An item as the patch stage writes it, or as the verify stage does when
+    `fields` has a verdict.
+    """
+    return {
+        "fixture": name,
+        "group": FIXTURES_BY_NAME[name].group,
+        "run_index": 0,
+        "arm": arm,
+        "judge_identifies_cause": explained,
+        "judge_fix_would_work": would_work,
+        "status": status,
+        "edits": [],
+        **fields,
+    }
+
+
+def _patches(items, **fields):
+    return {
+        "source_results": "r.json",
+        "source_git_sha": "abc",
+        "source_generation": {"failures": 0, "calls": len(items)},
+        "git_sha": "def",
+        "patcher_model": "m",
+        "fixture_app_sha256": fixture_app_digest(),
+        "items": items,
+        **fields,
     }
 
 
@@ -291,7 +331,7 @@ class MakePatchWriterTest(unittest.TestCase):
         client_class.return_value.with_options.assert_called_once_with(max_retries=0)
         caps = [set(kwargs) & {"max_tokens", "max_completion_tokens"} for kwargs in sent]
         # The rejected parameter is tried once and then remembered.
-        self.assertEqual(caps, [{"max_tokens"}, {"max_completion_tokens"}, {"max_completion_tokens"}])
+        self.assertEqual(caps, [{"max_tokens"}] + [{"max_completion_tokens"}] * 2)
         self.assertEqual(sent[-1]["max_completion_tokens"], PATCHER_MAX_TOKENS)
         self.assertEqual(sent[-1]["model"], "patcher-model")
         self.assertEqual(sent[-1]["messages"], [{"role": "user", "content": "two"}])
@@ -388,6 +428,233 @@ class WritePatchesTest(unittest.TestCase):
                 "fixture_app_sha256": fixture_app_digest(),
             },
         )
+
+
+class VerifyPatchesTest(unittest.TestCase):
+
+    def test_scripted_patches_for_every_fixture(self):
+        items = [
+            _item(fixture.name, arm, edits=[edit._asdict() for edit in edits])
+            for fixture in FIXTURES
+            for arm, edits in (
+                ("rag_on", FIXES[fixture.name].known_good),
+                ("rag_off", FIXES[fixture.name].swallow),
+            )
+        ]
+        verified = verify_patches(_patches(items))["items"]
+        self.assertEqual(len(verified), 2 * len(FIXTURES))
+        for item in verified:
+            with self.subTest(fixture=item["fixture"], arm=item["arm"]):
+                self.assertEqual(item["status"], "patch_applied")
+                self.assertIs(item["verified"], item["arm"] == "rag_on", item["reason"])
+
+    def test_no_item_stops_the_batch(self):
+        crash = {
+            "path": VIEWS,
+            "old": "    authors = Author.objects.filter(post_count__gt=1)\n",
+            "new": "    import os\n    os._exit(0)\n",
+        }
+        good = [edit._asdict() for edit in FIXES["bad_lookup"].known_good]
+        items = [
+            _item(edits=[crash]),
+            _item(edits=[{"path": VIEWS, "old": "no such text", "new": "x"}]),
+            _item(edits=[{"path": "blog/\0.py", "old": "a", "new": "b"}]),
+            _item(edits=[{**crash, "new": "\ud800"}]),
+            _item(edits=good),
+        ]
+        crashed, unmatched, nul_path, surrogate, fixed = verify_patches(_patches(items))["items"]
+        self.assertEqual((crashed["status"], crashed["verified"]), ("patch_applied", False))
+        self.assertIn("crashed with exit code 0", crashed["reason"])
+        self.assertEqual(unmatched["status"], "patch_failed")
+        self.assertIn("text to replace not found: 'no such text'", unmatched["reason"])
+        self.assertEqual(nul_path["status"], "patch_failed")
+        self.assertEqual(surrogate["status"], "patch_failed")
+        for item in (unmatched, nul_path, surrogate):
+            self.assertNotIn("verified", item)
+        self.assertTrue(fixed["verified"], fixed["reason"])
+
+    def test_error_in_the_runner_itself_is_not_verified(self):
+        outcomes = [OSError("disk full"), (True, "ok")]
+        with patch("evals.fix_validity.run_oracle", side_effect=outcomes):
+            first, second = verify_patches(_patches([_item(), _item()]))["items"]
+        by_verdict = {item["verified"]: item for item in (first, second)}
+        self.assertIn("disk full", by_verdict[False]["reason"])
+        self.assertEqual(by_verdict[True]["reason"], "ok")
+
+    def test_items_without_a_patch_pass_through_untouched(self):
+        items = [_item(status="no_fix_proposed"), _item(status="patcher_failed", error="boom")]
+        with patch("evals.fix_validity.run_oracle") as run_oracle:
+            self.assertEqual(verify_patches(_patches(items))["items"], items)
+        run_oracle.assert_not_called()
+
+    def test_other_fixture_app_refuses_to_run(self):
+        with patch("evals.fix_validity.run_oracle") as run_oracle:
+            with self.assertRaisesRegex(SystemExit, "another version of evals/fixture_app/"):
+                verify_patches(_patches([_item()], fixture_app_sha256="0" * 64))
+        run_oracle.assert_not_called()
+
+
+class ReportTest(unittest.TestCase):
+
+    ITEMS = [
+        # The comparison behind the third was a judge failure: unknown.
+        _item(status="patch_applied", verified=True, explained=True, would_work=True),
+        _item(status="patch_applied", verified=False, explained=True, would_work=True),
+        _item(status="patch_applied", verified=True),
+        _item(status="no_fix_proposed", explained=False, would_work=False),
+        _item(status="patcher_failed", explained=True, would_work=True),
+        _item("import_typo", status="patch_failed", explained=True, would_work=False),
+        _item("missing_profile", "rag_off", "patch_applied", True, False, verified=True),
+        _item(arm="control", status="no_fix_proposed"),
+        _item(arm="control", status="patch_applied", verified=False),
+    ]
+
+    def setUp(self):
+        self.report = build_report(self.ITEMS)
+
+    def test_counts_per_arm_and_group(self):
+        def row(explanations, explained, unknown, proposed, applied, verified, failed=0):
+            return {
+                "explanations": explanations,
+                "explained": explained,
+                "explained_unknown": unknown,
+                "fix_proposed": proposed,
+                "patch_applied": applied,
+                "verified": verified,
+                "patcher_failed": failed,
+            }
+
+        self.assertEqual(
+            self.report["arms"],
+            {
+                "rag_on": {
+                    "A": row(4, 2, 1, 3, 3, 2, failed=1),
+                    "B": row(1, 1, 0, 1, 0, 0),
+                    "all": row(5, 3, 1, 4, 3, 2, failed=1),
+                },
+                "rag_off": {
+                    "A": row(1, 1, 0, 1, 1, 1),
+                    "B": row(0, 0, 0, 0, 0, 0),
+                    "all": row(1, 1, 0, 1, 1, 1),
+                },
+                "control": {
+                    "A": row(2, None, None, 1, 1, 0),
+                    "B": row(0, None, None, 0, 0, 0),
+                    "all": row(2, None, None, 1, 1, 0),
+                },
+            },
+        )
+
+    def test_counts_per_fixture_mark_the_weak_oracles(self):
+        fixtures = self.report["fixtures"]
+        self.assertEqual(list(fixtures), ["bad_lookup", "missing_profile", "import_typo"])
+        self.assertEqual(
+            fixtures["bad_lookup"],
+            {
+                "weak_oracle": False,
+                "rag_on": {"verified": 2, "attempted": 4},
+                "rag_off": {"verified": 0, "attempted": 0},
+                "control": {"verified": 0, "attempted": 2},
+            },
+        )
+        self.assertTrue(fixtures["missing_profile"]["weak_oracle"])
+        self.assertEqual(
+            set(WEAK_ORACLES), {"none_attribute", "missing_profile", "missing_post_key"}
+        )
+
+    def test_judge_versus_oracle(self):
+        self.assertEqual(
+            self.report["judge_vs_oracle"],
+            {
+                "rag_on": {
+                    "judge_yes": {"verified": 1, "not_verified": 1},
+                    "judge_no": {"verified": 0, "not_verified": 2},
+                    "judge_unknown": 1,
+                },
+                "rag_off": {
+                    "judge_yes": {"verified": 0, "not_verified": 0},
+                    "judge_no": {"verified": 1, "not_verified": 0},
+                    "judge_unknown": 0,
+                },
+            },
+        )
+
+    def test_printed_report_carries_the_counts_and_the_caveats(self):
+        text = format_report({**_patches(self.ITEMS), "report": self.report})
+        for line in (
+            "| rag_on | A | 4 | 2 (1 unknown) | 3 | 3 | 2 | 1 |",
+            "| control | A | 2 | n/a | 1 | 1 | 0 | 0 |",
+            "| `bad_lookup` | 2 of 4 | 0 of 0 | 0 of 2 |",
+            "| `missing_profile` (weak oracle) | 0 of 0 | 1 of 1 | 0 of 0 |",
+            "| rag_on | would work | 1 | 1 |",
+            "| rag_on | would not | 0 | 2 |",
+            "Not in the table, because the judge gave no answer: rag_on 1, rag_off 0.",
+        ):
+            self.assertIn(line, text.splitlines())
+        self.assertIn("provisional: the judge is not calibrated", text)
+        self.assertIn("can come from the patch writer as well as from the judge", text)
+        self.assertNotIn("%", text)
+
+
+class EndToEndTest(unittest.TestCase):
+
+    def _run(self, *args, **kwargs):
+        proc = subprocess.run(
+            [sys.executable, *args], capture_output=True, text=True, timeout=180, **kwargs
+        )
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        return proc.stdout
+
+    def test_results_file_to_report(self):
+        """Both stages in processes of their own: the first with a mocked
+        patch writer, the second as a user would run it, without an API key.
+        """
+        fixtures = [FIXTURES_BY_NAME[name] for name in ("bad_lookup", "url_name_typo")]
+        results = {
+            "git_sha": "abc",
+            "calls": [_call(fixture, on) for on in (False, True) for fixture in fixtures],
+            "judgments": [
+                _judgment(fixtures[0], rag_on_is_a=False, rag_off=(True, False)),
+                {"fixture": "url_name_typo", "run_index": 0, "judge_failure": True},
+            ],
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            (tmp / "results.json").write_text(json.dumps(results), encoding="utf-8")
+            self._run(
+                "-m", "tests._eval_fix_validity_e2e_runner",
+                "patch", "--results", str(tmp / "results.json"), "--out", str(tmp / "p.json"),
+                cwd=str(REPO_ROOT),
+            )
+            env = {name: value for name, value in os.environ.items() if "API_KEY" not in name}
+            printed = self._run(
+                str(REPO_ROOT / "evals" / "fix_validity.py"),
+                "verify", "--patches", str(tmp / "p.json"), "--out", str(tmp / "new" / "v.json"),
+                cwd=str(tmp),
+                env=env,
+            )
+            verified = json.loads((tmp / "new" / "v.json").read_text(encoding="utf-8"))
+
+        self.assertEqual(verified["source_results"], "results.json")
+        self.assertEqual(verified["patcher_model"], "patcher-test-model")
+        self.assertEqual(verified["verify_git_sha"], _git_sha())
+        self.assertEqual(
+            {(item["fixture"], item["arm"]): item.get("verified") for item in verified["items"]},
+            {
+                ("bad_lookup", "rag_on"): True,
+                ("bad_lookup", "rag_off"): False,
+                ("bad_lookup", "control"): None,
+                ("url_name_typo", "rag_on"): True,
+                ("url_name_typo", "rag_off"): False,
+                ("url_name_typo", "control"): None,
+            },
+        )
+        arms = verified["report"]["arms"]
+        self.assertEqual(arms["rag_on"]["all"]["verified"], 2)
+        self.assertEqual(arms["rag_on"]["all"]["explained_unknown"], 1)
+        self.assertEqual(arms["control"]["all"]["fix_proposed"], 0)
+        # Nothing but the report, which the workflow copies to its summary.
+        self.assertEqual(printed, format_report(verified) + "\n")
 
 
 if __name__ == "__main__":
