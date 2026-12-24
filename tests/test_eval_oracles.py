@@ -29,7 +29,7 @@ from evals.oracles import ORACLES
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
-FIXTURE_APP_SHA256 = "06782f8a97befb1c096d4424c48a81ad14eaee00eb62ff49e29c617f32c6954f"
+FIXTURE_APP_SHA256 = "9dd875a1b649b258a39eaaee29a12cea3cd75bfec6f42c808fae810c3ef3f624"
 
 # Lines a known-good fix adds that the fixture app already contains as
 # ordinary code: a lookup used by sibling views, and a bare keyword.

@@ -192,14 +192,10 @@ FIXES = {
         ],
         swallow=_swallow("def post_timeago(request, slug):"),
     ),
-    # Two bugs, not one: with the import repaired, csv.writer() raises
-    # TypeError because a list has no write() method.
     "import_typo": Fixes(
         known_good=[
-            Edit(VIEWS, "    import csvv\n", "    import csv\n    import io\n"),
-            Edit(VIEWS, "    buffer = []\n", "    buffer = io.StringIO()\n"),
-            Edit(VIEWS, "csvv.writer(buffer)", "csv.writer(buffer)"),
-            Edit(VIEWS, '"\\n".join(buffer)', "buffer.getvalue()"),
+            Edit(VIEWS, "    import csvv\n", "    import csv\n"),
+            Edit(VIEWS, "csvv.writer(response)", "csv.writer(response)"),
         ],
         swallow=_swallow("def export_posts_csv(request):"),
     ),
