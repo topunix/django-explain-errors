@@ -90,6 +90,16 @@ def _is_running(pid):
     return bool(stat.strip()) and not stat.startswith("Z")
 
 
+def _still_running(pids, seconds=2):
+    """The `pids` that have not exited after `seconds`: a killed process can
+    take a moment to go.
+    """
+    deadline = time.monotonic() + seconds
+    while any(map(_is_running, pids)) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    return [pid for pid in pids if _is_running(pid)]
+
+
 class OracleRegistryTest(unittest.TestCase):
 
     def test_oracles_and_fixes_cover_exactly_the_fixtures(self):
@@ -261,12 +271,7 @@ class OracleRunnerTest(unittest.TestCase):
                     timeout=5 if ending == "timeout" else TIMEOUT_SECONDS,
                 )
                 pids = pid_file.read_text().split()
-                # A killed process can take a moment to go.
-                deadline = time.monotonic() + 2
-                while (running := [pid for pid in pids if _is_running(pid)]):
-                    if time.monotonic() > deadline:
-                        break
-                    time.sleep(0.05)
+                running = _still_running(pids)
                 for pid in running:
                     os.kill(int(pid), signal.SIGKILL)
                 self.assertFalse(passed)

@@ -11,6 +11,7 @@ every patched copy needs its own. No API is called: the explain_errors
 middleware is removed and the subprocess inherits only the environment
 variables in ENV_ALLOWLIST.
 """
+import contextlib
 import glob
 import json
 import os
@@ -115,9 +116,11 @@ def run_oracle(name, edits=(), timeout=TIMEOUT_SECONDS):
             finally:
                 _kill_run(proc, work_dir)
 
-        return _read_result(result_path, nonce) or OracleResult(
-            False, f"crashed with exit code {proc.returncode}: {_last_line(output_path)}"
-        )
+        result = _read_result(result_path, nonce)
+        if result is None:
+            reason = f"crashed with exit code {proc.returncode}: {_last_line(output_path)}"
+            result = OracleResult(False, reason)
+        return result
 
 
 def _child_env(work_dir):
@@ -147,20 +150,17 @@ def _kill_run(proc, work_dir):
         return
     deadline = time.monotonic() + KILL_SECONDS
     while True:
-        try:
+        # Nothing left to kill is fine; macOS reports it as PermissionError.
+        with contextlib.suppress(ProcessLookupError, PermissionError):
             os.killpg(proc.pid, signal.SIGKILL)
-        except (ProcessLookupError, PermissionError):
-            pass  # nothing left to kill; macOS reports that as PermissionError
         # Looked up again after each kill, because a process can start another
         # before it dies.
         pids = _pids_started_by_run(work_dir)
         if not pids or time.monotonic() > deadline:
             return
         for pid in pids:
-            try:
+            with contextlib.suppress(ProcessLookupError):
                 os.kill(pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
         time.sleep(0.01)
 
 
