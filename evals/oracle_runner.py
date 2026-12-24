@@ -82,6 +82,18 @@ def fixture_app_digest():
     return digest.hexdigest()
 
 
+def find_once(path, text, old):
+    """Return where `old` starts in `text`, the content of the file at `path`.
+    Raises EditError unless it occurs exactly once.
+    """
+    first = text.find(old) if old else -1
+    if first == -1:
+        raise EditError(f"{path}: text to replace not found: {old!r}")
+    if text.find(old, first + 1) != -1:
+        raise EditError(f"{path}: text to replace occurs more than once: {old!r}")
+    return first
+
+
 def apply_edits(app_dir, edits):
     """Apply exact-string edits, in order, to the files under `app_dir`.
     Raises EditError unless each edit's old text occurs exactly once.
@@ -95,11 +107,7 @@ def apply_edits(app_dir, edits):
             raise EditError(f"{path}: no such file")
         # Bytes, so line endings survive the round trip.
         text = target.read_bytes().decode("utf-8")
-        first = text.find(old) if old else -1
-        if first == -1:
-            raise EditError(f"{path}: text to replace not found: {old!r}")
-        if text.find(old, first + 1) != -1:
-            raise EditError(f"{path}: text to replace occurs more than once: {old!r}")
+        first = find_once(path, text, old)
         patched = text[:first] + new + text[first + len(old):]
         target.write_bytes(patched.encode("utf-8"))
 

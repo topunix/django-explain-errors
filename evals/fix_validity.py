@@ -19,7 +19,7 @@ import json
 import os
 import sys
 import time
-from collections import Counter
+from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -30,6 +30,8 @@ if str(REPO_ROOT) not in sys.path:  # run as a script
 from evals.fixtures import FIXTURES_BY_NAME  # noqa: E402
 from evals.judge import MAX_ATTEMPTS, create_with_retry, format_source_section  # noqa: E402
 from evals.oracle_runner import (  # noqa: E402
+    EditError,
+    find_once,
     fixture_app_digest,
     fixture_app_sources,
     run_oracle,
@@ -100,23 +102,36 @@ EDIT_KEYS = ("path", "old", "new")
 
 ARMS = ("rag_on", "rag_off", "control")
 
+# Items the harness failed on, not the explanation. Each status is counted in a
+# column of its own and in nothing else.
+EXCLUDED_STATUSES = ("patcher_failed", "blocked_by_redaction")
+
 # A fix that swallows the exception and returns some text passes these. See
 # "Fix-validity oracles" in evals/METHODOLOGY.md.
 WEAK_ORACLES = ("none_attribute", "missing_profile", "missing_post_key")
 
 
-def build_source_section():
-    """The fixture app's files as the patch writer sees them: the same text in
-    every call. Sanitized, like all project source sent to an API, which
-    redacts the secret key and the seeded email addresses.
+class RedactionError(ValueError):
+    """An edit copied from a sanitized file has no equivalent for the real one."""
+
+
+def load_sources():
+    """{path: (text, sanitized text)} for the fixture app's files. The patch
+    writer sees the second one. Like all project source sent to an API it is
+    sanitized, which redacts the secret key and the seeded email addresses.
     """
     from explain_errors.sanitize import sanitize_traceback
 
+    texts = {path: content.decode("utf-8") for path, content in fixture_app_sources().items()}
+    return {path: (text, sanitize_traceback(text)) for path, text in texts.items()}
+
+
+def build_source_section():
+    """The fixture app's files as the patch writer sees them: the same text in
+    every call.
+    """
     return format_source_section(
-        [
-            (path, sanitize_traceback(content.decode("utf-8")))
-            for path, content in fixture_app_sources().items()
-        ]
+        [(path, sanitized) for path, (_, sanitized) in load_sources().items()]
     )
 
 
@@ -208,6 +223,78 @@ def write_patch(complete, prompt, sleep=time.sleep):
     }
 
 
+def restore_redacted(edits, sources):
+    """Return `edits`, whose text was copied from the sanitized files, as edits
+    to the real ones. `sources` is what `load_sources` returns. Raises
+    RedactionError for an edit that cannot be translated.
+    """
+    sources = dict(sources)
+    restored = []
+    for edit in edits:
+        path, old, new = (edit[key] for key in EDIT_KEYS)
+        real, sanitized = sources.get(path, ("", ""))
+        try:
+            start = find_once(path, sanitized, old)
+        except EditError:
+            pass  # the patch writer's mistake, which the verify stage reports
+        else:
+            real_old, real_new = _restore_edit(path, old, new, start, real, sanitized)
+            # The next edit applies to the result of this one, in both texts.
+            sources[path] = (
+                real.replace(real_old, real_new, 1),
+                sanitized.replace(old, new, 1),
+            )
+            old, new = real_old, real_new
+        restored.append({"path": path, "old": old, "new": new})
+    return restored
+
+
+def _restore_edit(path, old, new, start, real, sanitized):
+    """Return `old`, found at `start` in the text `sanitized`, and `new`, with
+    each redacted line as it reads in the text `real`.
+    """
+    real_lines, sanitized_lines = real.split("\n"), sanitized.split("\n")
+    if len(real_lines) != len(sanitized_lines):
+        raise RedactionError(f"{path}: redaction changed the number of lines")
+    if old in real:
+        return old, new  # copied from text that was not redacted
+
+    old_lines = old.split("\n")
+    originals = defaultdict(list)  # {redacted line: the real lines it stands for, in order}
+    first = sanitized.count("\n", 0, start)
+    for i, line in enumerate(old_lines):
+        real_line, sanitized_line = real_lines[first + i], sanitized_lines[first + i]
+        # An empty `line` is only the line break before or after the match.
+        if not line or real_line == sanitized_line:
+            continue
+        if line != sanitized_line:
+            raise RedactionError(
+                f"{path}: text to replace covers only part of redacted line {first + i + 1}: "
+                f"{old!r}"
+            )
+        old_lines[i] = real_line
+        originals[line].append(real_line)
+
+    new_lines = new.split("\n")
+    for i, line in enumerate(new_lines):
+        if originals[line]:
+            new_lines[i] = originals[line].pop(0)
+    return "\n".join(old_lines), "\n".join(new_lines)
+
+
+def restore_record(record, sources):
+    """Return a `write_patch` record with its edits translated to the real
+    files, and the reply's own under `reply_edits`.
+    """
+    reply_edits = record["edits"]
+    try:
+        edits = restore_redacted(reply_edits, sources)
+    except RedactionError as exc:
+        blocked = {"status": "blocked_by_redaction", "reason": str(exc), "edits": []}
+        return {**record, **blocked, "reply_edits": reply_edits}
+    return {**record, "edits": edits, "reply_edits": reply_edits}
+
+
 def _judge_answers(judgments):
     """{(fixture, run_index, arm): the judge's answers for that side}, without
     comparisons that were skipped or that the judge failed.
@@ -261,12 +348,13 @@ def plan_items(results):
 
 def write_patches(results, results_name, model, complete):
     """Stage 1. Return the contents of the patches file."""
+    sources = load_sources()
     source_section = build_source_section()
     items = plan_items(results)
     print(f"Asking {model} for {len(items)} patches...")
     for item in items:
         prompt = build_patcher_prompt(item["explanation"], source_section)
-        item.update(write_patch(complete, prompt))
+        item.update(restore_record(write_patch(complete, prompt), sources))
     print(dict(Counter(item["status"] for item in items)))
     return {
         "source_results": results_name,
@@ -320,10 +408,10 @@ def verify_patches(patches):
 
 
 def build_report(items):
-    """Raw counts for the report. Items the patch writer failed on are counted
-    in `patcher_failed` and nowhere else.
+    """Raw counts for the report. Items with one of EXCLUDED_STATUSES are
+    counted under that status and nowhere else.
     """
-    answered = [item for item in items if item["status"] != "patcher_failed"]
+    answered = _answered(items)
     fixtures = {}
     for name in FIXTURES_BY_NAME:
         of_fixture = [item for item in answered if item["fixture"] == name]
@@ -351,6 +439,10 @@ def build_report(items):
     }
 
 
+def _answered(items):
+    return [item for item in items if item["status"] not in EXCLUDED_STATUSES]
+
+
 def _is_verified(item):
     return item.get("verified") is True
 
@@ -360,7 +452,7 @@ def _verified_of(items):
 
 
 def _tally_arm(arm, items):
-    answered = [item for item in items if item["status"] != "patcher_failed"]
+    answered = _answered(items)
     explained = Counter(item["judge_identifies_cause"] for item in answered)
     return {
         "explanations": len(answered),
@@ -370,7 +462,7 @@ def _tally_arm(arm, items):
         "fix_proposed": sum(item["status"] != "no_fix_proposed" for item in answered),
         "patch_applied": sum(item["status"] == "patch_applied" for item in answered),
         "verified": sum(map(_is_verified, answered)),
-        "patcher_failed": len(items) - len(answered),
+        **{status: sum(item["status"] == status for item in items) for status in EXCLUDED_STATUSES},
     }
 
 
@@ -412,12 +504,12 @@ def _format_arms(results, arms):
         f"of {generation['calls']}",
         "",
         "Raw counts. `Explained` is the judge's `identifies_cause` and is provisional: the "
-        "judge is not calibrated. Items the patch writer failed on are counted in the last "
-        "column only.",
+        "judge is not calibrated. An excluded item is counted in its own column only: the patch "
+        "writer failed on it, or its patch edits text that was redacted.",
         "",
         "| Arm | Group | Explanations | Explained (provisional) | Fix proposed | Patch applied "
-        "| Verified | Patcher failed (excluded) |",
-        "|---|---|---|---|---|---|---|---|",
+        "| Verified | Patcher failed (excluded) | Blocked by redaction (excluded) |",
+        "|---|---|---|---|---|---|---|---|---|",
     ]
     for arm, groups in arms.items():
         for group, row in groups.items():
@@ -433,7 +525,7 @@ def _format_arms(results, arms):
                     row["fix_proposed"],
                     row["patch_applied"],
                     row["verified"],
-                    row["patcher_failed"],
+                    *(row[status] for status in EXCLUDED_STATUSES),
                 )
             )
     return lines

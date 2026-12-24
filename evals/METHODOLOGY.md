@@ -252,11 +252,28 @@ change.
 - It sees the explanation, and every source file of the fixture app with its
   path relative to the app's root. The files are the same in every call. They
   go through `sanitize_traceback()` first, which redacts the secret key and
-  the seeded email addresses and nothing a fix needs.
+  the seeded email addresses (see "Redacted text" below).
 - It never sees the traceback, the fixture's name, `expected_cause`,
   `expected_exception` or `expected_fix_location`, anything from `oracles.py`
   or `oracle_fixes.py`, or the other arm's explanation.
   `tests/test_eval_fix_validity.py` checks this for every fixture.
+
+**Redacted text.** An edit's old text is copied from the sanitized source, so
+it can contain `[REDACTED]` where the real file has an email address, and would
+then match nothing. Before an edit is stored, the `patch` stage finds where the
+old text sits in the sanitized file. It replaces every redacted line that the
+match covers completely with the line at the same number in the real file, in
+the old text and wherever the new text repeats that line. The edits as the
+reply had them are kept, unchanged, under `reply_edits`.
+
+- An edit whose old text covers a redacted line only partly, `[REDACTED]`
+  included, cannot be translated, and neither can one to a file that has a
+  different number of lines once sanitized. The item is then
+  `blocked_by_redaction`, whatever its other edits are.
+- A redacted line that the new text changes instead of repeating keeps its
+  `[REDACTED]`. No oracle checks a redacted value.
+- An old text that does not occur exactly once in the sanitized file is stored
+  as it is and ends as `patch_failed`, like any other edit that does not match.
 
 **The arms.** `rag_on` and `rag_off` are the two explanations of a comparison.
 `control` has no diagnosis: one call per fixture and run index whose
@@ -272,6 +289,7 @@ be credited with what they verify beyond that.
 | `proposed` | `patch` | The reply had edits. `verify` replaces this with one of the last two. |
 | `no_fix_proposed` | `patch` | The patch writer found no concrete change in the explanation. |
 | `patcher_failed` | `patch` | The call failed after the judge's retry policy, or the reply was not the JSON asked for (not retried). Counted separately and excluded from every other count, like a judge failure. |
+| `blocked_by_redaction` | `patch` | An edit could not be translated from the sanitized source to the real file. `reason` says which. Counted separately and excluded from every other count, like `patcher_failed`: the harness hid the text, so it says nothing about the explanation. |
 | `patch_failed` | `verify` | An edit could not be applied, for example because its old text does not occur exactly once. |
 | `patch_applied` | `verify` | The oracle ran. `verified` is its verdict and `reason` says why. A crash or a timeout is `verified: false`. |
 

@@ -22,16 +22,18 @@ from evals.fix_validity import (
     build_source_section,
     format_report,
     get_patcher_model,
+    load_sources,
     make_patch_writer,
     parse_patch_reply,
     plan_items,
+    restore_record,
     verify_patches,
     write_patch,
     write_patches,
 )
 from evals.fixtures import FIXTURES, FIXTURES_BY_NAME
 from evals.oracle_fixes import FIXES, VIEWS
-from evals.oracle_runner import FIXTURE_APP_DIR, fixture_app_digest
+from evals.oracle_runner import FIXTURE_APP_DIR, apply_edits, fixture_app_digest, run_oracle
 from evals.run import _git_sha
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -305,6 +307,129 @@ class WritePatchTest(unittest.TestCase):
         )
 
 
+class RestoreRedactedTest(unittest.TestCase):
+    """Edits copied from the sanitized source, translated to the real files."""
+
+    # As the patch writer sees the two rows that share a name.
+    FIRST = '    Author.objects.create(name="Grace Hopper", email="[REDACTED]")  # id 3'
+    SECOND = '    Author.objects.create(name="Grace Hopper", email="[REDACTED]")'
+    REAL_FIRST = FIRST.replace("[REDACTED]", "grace1@example.com")
+    REAL_SECOND = SECOND.replace("[REDACTED]", "grace2@example.com")
+
+    def _restore(self, *edits, sources=None):
+        """`edits` are (path, old, new)."""
+        edits = [dict(zip(("path", "old", "new"), edit)) for edit in edits]
+        record = {"status": "proposed", "edits": edits, "error": None}
+        restored = restore_record(record, sources or load_sources())
+        self.assertEqual(restored["reply_edits"], edits)
+        return restored
+
+    def _assert_unchanged(self, restored):
+        self.assertEqual(restored["status"], "proposed")
+        self.assertEqual(restored["edits"], restored["reply_edits"])
+
+    def _assert_blocked(self, restored, reason):
+        self.assertEqual(restored["status"], "blocked_by_redaction")
+        self.assertEqual(restored["edits"], [])
+        self.assertIn(reason, restored["reason"])
+
+    def test_sanitizer_keeps_the_line_count_of_every_fixture_app_file(self):
+        for path, (real, sanitized) in load_sources().items():
+            with self.subTest(path=path):
+                self.assertEqual(real.count("\n"), sanitized.count("\n"))
+
+    def test_edits_from_the_first_run_remove_the_second_row(self):
+        both = f"{self.FIRST}\n{self.SECOND}"
+        seed = (FIXTURE_APP_DIR / "seed.py").read_bytes().decode("utf-8")
+        for old, new in (
+            (both, self.FIRST),
+            (both + "\n", self.FIRST + "\n"),
+            (self.SECOND + "\n", ""),
+        ):
+            with self.subTest(old=old), tempfile.TemporaryDirectory() as tmp:
+                restored = self._restore(("seed.py", old, new))
+                self.assertEqual(restored["status"], "proposed")
+                edits = [tuple(edit.values()) for edit in restored["edits"]]
+                patched = Path(tmp) / "seed.py"
+                patched.write_bytes(seed.encode("utf-8"))
+                apply_edits(tmp, edits)
+                self.assertEqual(
+                    patched.read_bytes().decode("utf-8"),
+                    seed.replace(self.REAL_SECOND + "\n", ""),
+                )
+                passed, reason = run_oracle("non_unique_get", edits)
+                self.assertTrue(passed, reason)
+
+    def test_edit_covering_only_part_of_a_redacted_line_is_blocked(self):
+        for old in (
+            self.SECOND.strip() + "\n",  # starts in the middle of the line
+            self.FIRST[:-1],  # ends in the middle of it
+            f"{self.FIRST.strip()}\n{self.SECOND}\n",
+        ):
+            with self.subTest(old=old):
+                self._assert_blocked(
+                    self._restore(("seed.py", old, "")), "covers only part of redacted line"
+                )
+
+    def test_one_blocked_edit_blocks_the_whole_patch(self):
+        good = ("blog/views.py", "import csvv\n", "import csv\n")
+        self._assert_blocked(
+            self._restore(good, ("seed.py", self.SECOND.strip() + "\n", "")), "seed.py: "
+        )
+
+    def test_different_line_count_is_blocked(self):
+        sources = {"a.py": ("one\ntwo\n", "one two\n")}
+        self._assert_blocked(
+            self._restore(("a.py", "one", "1"), sources=sources), "changed the number of lines"
+        )
+
+    def test_edit_without_redacted_text_is_unchanged(self):
+        for edit in (
+            ("blog/views.py", "import csvv\n", "import csv\n"),
+            ("seed.py", '        title="Second Post",\n', '        title="Third Post",\n'),
+            ("seed.py", "  # id 3\n", "\n"),  # on a redacted line, but as it really reads
+            ("seed.py", "\n\n    hello_world = ", "\n    hello_world = "),  # after one
+        ):
+            with self.subTest(edit=edit):
+                self._assert_unchanged(self._restore(edit))
+
+    def test_edit_that_does_not_match_once_is_left_for_the_verify_stage(self):
+        for edit in (
+            ("seed.py", self.SECOND, ""),  # also the start of the row above
+            ("seed.py", "no such text [REDACTED]", ""),
+            ("missing.py", self.SECOND + "\n", ""),
+        ):
+            with self.subTest(edit=edit):
+                self._assert_unchanged(self._restore(edit))
+
+    def test_edits_are_translated_against_the_result_of_the_ones_before(self):
+        restored = self._restore(
+            ("seed.py", '"""Seed data for the fixture blog."""\n', ""),  # moves every line up
+            ("seed.py", f"{self.FIRST}\n", f"{self.FIRST}\n    # The next row is a duplicate.\n"),
+            ("seed.py", f"duplicate.\n{self.SECOND}\n", "gone.\n"),
+        )
+        self.assertEqual(
+            [(edit["old"], edit["new"]) for edit in restored["edits"][1:]],
+            [
+                (
+                    f"{self.REAL_FIRST}\n",
+                    f"{self.REAL_FIRST}\n    # The next row is a duplicate.\n",
+                ),
+                (f"duplicate.\n{self.REAL_SECOND}\n", "gone.\n"),
+            ],
+        )
+
+    def test_lines_that_redaction_made_equal_keep_their_order(self):
+        sources = {"a.py": ("x = 1\nx = 2\n", "x = _\nx = _\n")}
+        restored = self._restore(
+            ("a.py", "x = _\nx = _\n", "x = _\ny = 0\nx = _\n"), sources=sources
+        )
+        self.assertEqual(
+            restored["edits"],
+            [{"path": "a.py", "old": "x = 1\nx = 2\n", "new": "x = 1\ny = 0\nx = 2\n"}],
+        )
+
+
 class MakePatchWriterTest(unittest.TestCase):
 
     def test_uses_the_packages_client_and_token_parameter_fallback(self):
@@ -430,6 +555,25 @@ class WritePatchesTest(unittest.TestCase):
         )
 
 
+    def test_edits_are_stored_for_the_real_files_and_as_the_reply_had_them(self):
+        edit = {"path": "seed.py", "old": RestoreRedactedTest.SECOND + "\n", "new": ""}
+        partial = {**edit, "old": RestoreRedactedTest.SECOND.strip() + "\n"}
+        replies = [
+            _response(json.dumps({"fix_proposed": True, "edits": [reply]}))
+            for reply in (edit, partial)
+        ]
+        results = {"calls": [_call(FIXTURES_BY_NAME["non_unique_get"], True)]}
+        with patch("builtins.print"):
+            patches = write_patches(results, "r.json", "m", lambda prompt: replies.pop(0))
+        restored, blocked = patches["items"]
+        self.assertEqual(
+            restored["edits"], [{**edit, "old": RestoreRedactedTest.REAL_SECOND + "\n"}]
+        )
+        self.assertEqual(restored["reply_edits"], [edit])
+        self.assertEqual(blocked["status"], "blocked_by_redaction")
+        self.assertEqual(blocked["reply_edits"], [partial])
+
+
 class VerifyPatchesTest(unittest.TestCase):
 
     def test_scripted_patches_for_every_fixture(self):
@@ -482,7 +626,11 @@ class VerifyPatchesTest(unittest.TestCase):
         self.assertEqual(by_verdict[True]["reason"], "ok")
 
     def test_items_without_a_patch_pass_through_untouched(self):
-        items = [_item(status="no_fix_proposed"), _item(status="patcher_failed", error="boom")]
+        items = [
+            _item(status="no_fix_proposed"),
+            _item(status="patcher_failed", error="boom"),
+            _item(status="blocked_by_redaction", reason="seed.py: ..."),
+        ]
         with patch("evals.fix_validity.run_oracle") as run_oracle:
             self.assertEqual(verify_patches(_patches(items))["items"], items)
         run_oracle.assert_not_called()
@@ -503,6 +651,7 @@ class ReportTest(unittest.TestCase):
         _item(status="patch_applied", verified=True),
         _item(status="no_fix_proposed", explained=False, would_work=False),
         _item(status="patcher_failed", explained=True, would_work=True),
+        _item(status="blocked_by_redaction", explained=True, would_work=True),
         _item("import_typo", status="patch_failed", explained=True, would_work=False),
         _item("missing_profile", "rag_off", "patch_applied", True, False, verified=True),
         _item(arm="control", status="no_fix_proposed"),
@@ -513,7 +662,9 @@ class ReportTest(unittest.TestCase):
         self.report = build_report(self.ITEMS)
 
     def test_counts_per_arm_and_group(self):
-        def row(explanations, explained, unknown, proposed, applied, verified, failed=0):
+        def row(
+            explanations, explained, unknown, proposed, applied, verified, failed=0, blocked=0
+        ):
             return {
                 "explanations": explanations,
                 "explained": explained,
@@ -522,15 +673,16 @@ class ReportTest(unittest.TestCase):
                 "patch_applied": applied,
                 "verified": verified,
                 "patcher_failed": failed,
+                "blocked_by_redaction": blocked,
             }
 
         self.assertEqual(
             self.report["arms"],
             {
                 "rag_on": {
-                    "A": row(4, 2, 1, 3, 3, 2, failed=1),
+                    "A": row(4, 2, 1, 3, 3, 2, failed=1, blocked=1),
                     "B": row(1, 1, 0, 1, 0, 0),
-                    "all": row(5, 3, 1, 4, 3, 2, failed=1),
+                    "all": row(5, 3, 1, 4, 3, 2, failed=1, blocked=1),
                 },
                 "rag_off": {
                     "A": row(1, 1, 0, 1, 1, 1),
@@ -582,8 +734,8 @@ class ReportTest(unittest.TestCase):
     def test_printed_report_carries_the_counts_and_the_caveats(self):
         text = format_report({**_patches(self.ITEMS), "report": self.report})
         for line in (
-            "| rag_on | A | 4 | 2 (1 unknown) | 3 | 3 | 2 | 1 |",
-            "| control | A | 2 | n/a | 1 | 1 | 0 | 0 |",
+            "| rag_on | A | 4 | 2 (1 unknown) | 3 | 3 | 2 | 1 | 1 |",
+            "| control | A | 2 | n/a | 1 | 1 | 0 | 0 | 0 |",
             "| `bad_lookup` | 2 of 4 | 0 of 0 | 0 of 2 |",
             "| `missing_profile` (weak oracle) | 0 of 0 | 1 of 1 | 0 of 0 |",
             "| rag_on | would work | 1 | 1 |",
