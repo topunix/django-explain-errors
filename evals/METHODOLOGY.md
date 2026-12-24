@@ -199,8 +199,5 @@ Known limits:
   and returns some text passes these three.
 - For the same reason, a `missing_profile` fix that returns an empty bio for
   an author without a profile fails, although it is a reasonable fix.
-- `import_typo` has a second bug behind the first. Once `csvv` is corrected to
-  `csv`, `csv.writer(buffer)` raises `TypeError` because `buffer` is a list.
-  Only a fix that repairs both passes.
 - A fix that needs a new migration fails, because the runner only applies the
   migrations that are in the copy.

@@ -429,6 +429,7 @@ Results, from the 2026-12-21 Evals workflow run 50845607236 (results file
 `20261221T163329Z.json`, commit 424c180): generator `gpt-6-luna`, judge
 `anthropic/claude-sonnet-5`, `--runs 3`, seed 42. 45 of 45 comparisons were
 judged, with 0 generation failures, 0 judge failures, and 0 unknown overlap.
+The `import_typo` fixture source changed after that run.
 Raw counts. The `no_fabrication` and `points_to_fix_location` columns are
 yes counts, RAG-on / RAG-off.
 

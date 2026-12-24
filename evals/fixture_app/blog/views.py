@@ -105,11 +105,11 @@ def export_posts_csv(request):
     """Export all posts as CSV for an offline backup."""
     import csvv
 
-    buffer = []
-    writer = csvv.writer(buffer)
+    response = HttpResponse(content_type="text/csv")
+    writer = csvv.writer(response)
     for post in Post.objects.order_by("id"):
         writer.writerow([post.id, post.title])
-    return HttpResponse("\n".join(buffer), content_type="text/csv")
+    return response
 
 
 def post_archive(request):
