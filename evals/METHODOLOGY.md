@@ -143,8 +143,8 @@ of the fixture app behaves correctly at the fixture URL, with no model
 involved. The oracles exist so that a suggested fix can later be judged by
 running it instead of by reading it.
 
-**Status: oracles only.** Nothing here turns an explanation into a patch, and
-no verified-fix rate exists yet.
+The pipeline that turns explanations into patches and runs these oracles on
+them is described in "Fix-validity pipeline" below.
 
 The pieces, all outside `evals/fixture_app/` so that they are never indexed:
 
@@ -231,3 +231,74 @@ Known limits:
   Linux if it also drops the environment it inherited. On Windows only the
   subprocess itself is stopped, so anything it started can outlive the run,
   and the test for this is skipped there.
+
+## Fix-validity pipeline
+
+`fix_validity.py` takes a results file from `run.py`, turns each explanation
+into a patch, applies the patch to a copy of the fixture app and runs that
+fixture's oracle. It reports raw counts per arm: explained, fix proposed,
+patch applied, verified. How to run it is in README.md.
+
+The two stages are separate so that the one with the API key never runs code a
+model wrote, and the one that runs such code needs no key.
+
+**The patch writer.** A model turns the explanation into exact-string edits,
+the format `oracle_runner.apply_edits` takes. One call per usable explanation,
+with the prompt in `PATCHER_PROMPT_TEMPLATE`. It is told to make only the
+change the explanation describes, to use the explanation's own code, to fix
+nothing else, and to report no fix when the explanation describes no concrete
+change.
+
+- It sees the explanation, and every source file of the fixture app with its
+  path relative to the app's root. The files are the same in every call. They
+  go through `sanitize_traceback()` first, which redacts the secret key and
+  the seeded email addresses and nothing a fix needs.
+- It never sees the traceback, the fixture's name, `expected_cause`,
+  `expected_exception` or `expected_fix_location`, anything from `oracles.py`
+  or `oracle_fixes.py`, or the other arm's explanation.
+  `tests/test_eval_fix_validity.py` checks this for every fixture.
+
+**The arms.** `rag_on` and `rag_off` are the two explanations of a comparison.
+`control` has no diagnosis: one call per fixture and run index whose
+"explanation" is only a sentence naming the failing request, such as "The
+request GET /posts/latest/ fails." A verified control patch means that the
+patch writer found the bug by reading the source. The other two arms can only
+be credited with what they verify beyond that.
+
+**Statuses.** Each item has exactly one:
+
+| Status | Set by | Meaning |
+|---|---|---|
+| `proposed` | `patch` | The reply had edits. `verify` replaces this with one of the last two. |
+| `no_fix_proposed` | `patch` | The patch writer found no concrete change in the explanation. |
+| `patcher_failed` | `patch` | The call failed after the judge's retry policy, or the reply was not the JSON asked for (not retried). Counted separately and excluded from every other count, like a judge failure. |
+| `patch_failed` | `verify` | An edit could not be applied, for example because its old text does not occur exactly once. |
+| `patch_applied` | `verify` | The oracle ran. `verified` is its verdict and `reason` says why. A crash or a timeout is `verified: false`. |
+
+**The counts.**
+
+- "Explanations" is every item of the arm that the patch writer answered. It is
+  also "attempted" in the per-fixture table, so an explanation that led to no
+  fix, or to a patch that did not apply, counts as attempted and not verified.
+- "Explained" is the judge's `identifies_cause` for that side of the
+  comparison, copied from the source results file. It is unknown when the
+  comparison was skipped or was a judge failure, and does not apply to the
+  control arm. It is provisional: the judge is not calibrated.
+- The judge-versus-oracle table sets the judge's `fix_would_work` against
+  `verified`, over the same items. A disagreement can come from the patch
+  writer as well as from the judge.
+
+**Limits.**
+
+- A correct explanation can fail, because the patch writer can misapply it.
+- A wrong explanation can pass, because the patch writer can fix the bug
+  itself in spite of its instructions. The control arm bounds how often it
+  does so with no diagnosis at all; a wrong explanation that points at the
+  right code can still help it more than the control sentence does.
+- The fixtures are 15 synthetic bugs in one small app. The patch writer sees
+  the whole app, which it could not in a real project.
+- Three oracles are weak: `none_attribute`, `missing_profile` and
+  `missing_post_key` also pass a fix that swallows the exception and returns
+  some text. The report marks them.
+- A fix that needs a new file or a migration cannot pass: edits only change
+  existing files, and the runner only applies the migrations already there.

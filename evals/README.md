@@ -30,10 +30,10 @@ and for which kinds of errors.
 - **Cost:** about $1.37 per `--runs 3` pass, mostly the judge.
 - **Newer run:** see [Current baseline (provisional)](#current-baseline-provisional).
 
-This is **not** part of the test suite. Nothing here runs under
-`python -m django test tests`, and nothing here is imported by
-`explain_errors/`. It costs money, hits two real APIs, and is
-nondeterministic.
+A real run is **not** part of the test suite: it costs money, hits two real
+APIs, and is nondeterministic. `python -m django test tests` covers the
+harness code with every model call mocked, and runs the fix-validity oracles,
+which need no model. Nothing here is imported by `explain_errors/`.
 
 ## How RAG-on retrieves source
 
@@ -100,6 +100,14 @@ generator, and mixing them would defeat the point of an independent judge.
 **RAG embeddings** reuse the generator's `OPENAI_API_KEY` /
 `OPENAI_BASE_URL`, same as production (`explain_errors.rag`).
 
+**Patch writer** (only for `evals/fix_validity.py patch`, see
+[Checking fix validity](#checking-fix-validity)) reuses the generator's
+`OPENAI_API_KEY` / `OPENAI_BASE_URL`:
+
+| Variable | Purpose |
+|---|---|
+| `EVAL_PATCHER_MODEL` | optional, defaults to the generator's model (`OPENAI_MODEL`, else `gpt-6-luna`; an empty value also means the default) |
+
 ## Running it
 
 From the repo root, with the package's own dependencies installed plus the
@@ -161,14 +169,14 @@ is nondeterministic.
 Judge calls that hit a rate limit (429), a timeout, a dropped connection,
 or a 5xx, and calls that succeed but return no content (none, or only
 whitespace) without hitting the output cap, are retried with exponential
-backoff and jitter, up to 5 calls in total across all of these. A comparison that exhausts its retries is
-recorded as a judge failure; when the last reply was empty, the error says
-the judge returned no content, with the number of attempts and the last
-`finish_reason` if there was one. A comparison's judge token counts are the
-sum over every attempt that reported usage, empty replies included. The
-judge client is built with `max_retries=0`, so every retry is done and
-counted by the harness. If retries come from rate limits or timeouts, lower
-`--judge-concurrency`.
+backoff and jitter, up to 5 calls in total across all of these. A comparison
+that exhausts its retries is recorded as a judge failure; when the last reply
+was empty, the error says the judge returned no content, with the number of
+attempts and the last `finish_reason` if there was one. A comparison's judge
+token counts are the sum over every attempt that reported usage, empty replies
+included. The judge client is built with `max_retries=0`, so every retry is
+done and counted by the harness. If retries come from rate limits or timeouts,
+lower `--judge-concurrency`.
 
 Each judge call caps output at `JUDGE_MAX_TOKENS` (32000, in
 `evals/judge.py`). Without a cap the provider reserves credit for the judge
@@ -226,6 +234,56 @@ summary parsed from the results JSON.
 
 CI latency numbers are not comparable with local runs. Hosted runners differ
 in CPU and network path, so compare latency only between CI runs.
+
+## Checking fix validity
+
+`evals/fix_validity.py` asks whether the fix an explanation suggests works,
+by applying it and running the app. It starts from a results file that
+`evals/run.py` wrote and has two stages. What each number can and cannot show
+is in "Fix-validity pipeline" in METHODOLOGY.md.
+
+```bash
+export OPENAI_API_KEY=...
+python evals/fix_validity.py patch \
+  --results evals/results/20261224T023817Z.json \
+  --out evals/results/fix_validity/patches.json
+
+python evals/fix_validity.py verify \
+  --patches evals/results/fix_validity/patches.json \
+  --out evals/results/fix_validity/results.json
+```
+
+1. `patch` calls the API: once per usable explanation, plus once per fixture
+   and run index for the control arm. That is 135 calls for a `--runs 3`
+   results file, made one at a time. It never applies or runs a patch.
+2. `verify` needs no API key and no network. It applies each patch to a
+   temporary copy of the fixture app, runs that fixture's oracle, prints the
+   report and writes it, with every item, to `--out`. It refuses to run if
+   `evals/fixture_app/` has changed since the patches were written.
+
+`verify` runs code a model wrote, with your user's file and network access.
+The oracle runner is not a sandbox (see its limits in METHODOLOGY.md), so
+prefer the workflow, or a container, when that matters.
+
+Use a results file made with the current fixture app. The pipeline records the
+results file's git SHA but cannot tell whether the app has changed since.
+
+Keep the output files out of `evals/results/` itself, for example in
+`evals/results/fix_validity/` as above (also git-ignored):
+`evals/spotcheck.py` reads the last JSON file in that directory.
+
+**In CI:** Actions tab > Fix validity > Run workflow
+(`.github/workflows/fix-validity.yml`, manual only):
+
+| Input | Default | Meaning |
+|---|---|---|
+| `run_id` | required | The Evals run whose `eval-results` artifact to use: the number in the run page's URL |
+| `patcher_model` | empty (the generator default, `gpt-6-luna`) | `EVAL_PATCHER_MODEL` |
+
+It uses the `OPENAI_API_KEY` secret, in the `patch` job only. The `verify` job,
+which runs the patched apps, has no secret and leaves no token in its checkout.
+The report is on the run page, and the files are in the
+`fix-validity-patches` and `fix-validity-results` artifacts, kept 90 days.
 
 ## Reading the summary
 
@@ -500,6 +558,10 @@ Reading it, without going further than the counts allow:
 
 This run is provisional for the reason at the top of this section.
 
+## Fix validity
+
+No run has been recorded yet.
+
 ## Limitations
 
 See "Results split by overlap" for the measurement of this. The judge is shown the failing function's own source
@@ -559,5 +621,9 @@ proof.
 - `judge.py`: the judge prompt (`JUDGE_PROMPT_TEMPLATE`, easy to edit)
   and client.
 - `spotcheck.py`: see "Spot-checking claim statuses" above.
+- `fix_validity.py`: the two stages described in "Checking fix validity".
+- `oracles.py`, `oracle_fixes.py`, `oracle_runner.py`: one pass condition per
+  fixture, the hand-written fixes that test it, and the code that runs it on a
+  patched copy of the fixture app. See METHODOLOGY.md.
 - `METHODOLOGY.md`: methodology history and fixed harness bugs.
 - `results/`: git-ignored. One JSON file per run.
