@@ -28,6 +28,7 @@ and for which kinds of errors.
 - **Biggest gains:** `points_to_fix_location` and `no_fabrication`.
 - **Latency:** p50 2.22s RAG-on vs 2.12s RAG-off.
 - **Cost:** about $1.37 per `--runs 3` pass, mostly the judge.
+- **Newer run:** see [Current baseline (provisional)](#current-baseline-provisional).
 
 This is **not** part of the test suite. Nothing here runs under
 `python -m django test tests`, and nothing here is imported by
@@ -400,6 +401,43 @@ default generator to `gpt-6-luna`, and the overlap split below was measured on
 
 Methodology history and fixed harness bugs: see METHODOLOGY.md.
 
+### Current baseline (provisional)
+
+**Provisional until `judge-calibration-set` passes. No decision rule is applied
+to it.**
+
+From the 2026-12-24 Evals workflow run 51492064990 (results file
+`20261224T023817Z.json`, commit cb14906): generator `gpt-6-luna`, judge
+`anthropic/claude-sonnet-5`, `--runs 3`, seed 42. 90 generator calls with 0
+generation failures. 45 comparisons, 44 scored, 1 judge failure, 0 unknown
+overlap. This is the first run after the `import_typo` fixture was reduced to a
+single bug.
+
+| Group | Scored comparisons | RAG-on wins | RAG-off wins | Ties |
+|---|---|---|---|---|
+| A | 29 | 24 | 4 | 1 |
+| B | 15 | 11 | 2 | 2 |
+| **Total** | **44** | **35** | **6** | **3** |
+
+| Question | Group | RAG-on yes | RAG-off yes |
+|---|---|---|---|
+| `points_to_fix_location` | A | 24 | 18 |
+| `points_to_fix_location` | B | 11 | 13 |
+| `no_fabrication` | A | 26 | 15 |
+| `no_fabrication` | B | 14 | 9 |
+| `fix_would_work` | A | 28 | 21 |
+| `fix_would_work` | B | 15 | 14 |
+
+Claims recorded per side: 155 (RAG-on) vs 143 (RAG-off) in group A, 78 vs 72 in
+group B.
+
+Latency: p50 2.28s RAG-off, 2.61s RAG-on.
+
+Estimated cost for the pass: about $1.63, of which about $1.62 is the judge.
+
+Judge failure: `bad_lookup`, run index 2. The judge returned no content and was
+not retried.
+
 ## Results split by overlap
 
 **Provisional until `judge-calibration-set` passes: the judge is not yet
@@ -425,36 +463,32 @@ How to read it: if RAG-on still wins `no_fabrication` on no-overlap
 comparisons, shared source is not what drives its advantage. If the
 advantage disappears there, the headline in this file has to be restated.
 
-Results, from the 2026-12-21 Evals workflow run 50845607236 (results file
-`20261221T163329Z.json`, commit 424c180): generator `gpt-6-luna`, judge
-`anthropic/claude-sonnet-5`, `--runs 3`, seed 42. 45 of 45 comparisons were
-judged, with 0 generation failures, 0 judge failures, and 0 unknown overlap.
-The `import_typo` fixture source changed after that run.
+Results, from the 2026-12-24 Evals workflow run 51492064990 (results file
+`20261224T023817Z.json`, commit cb14906): generator `gpt-6-luna`, judge
+`anthropic/claude-sonnet-5`, `--runs 3`, seed 42. 44 of 45 comparisons were
+scored, with 0 generation failures, 1 judge failure, and 0 unknown overlap.
 Raw counts. The `no_fabrication` and `points_to_fix_location` columns are
 yes counts, RAG-on / RAG-off.
 
 | Group | Overlap | Comparisons | Wins RAG-on / RAG-off / tie | `no_fabrication` | `points_to_fix_location` |
 |---|---|---|---|---|---|
-| A | overlap | 26 | 18 / 5 / 3 | 23 / 20 | 22 / 14 |
-| A | no overlap | 4 | 2 / 2 / 0 | 2 / 2 | 4 / 2 |
-| B | overlap | 15 | 12 / 0 / 3 | 15 / 8 | 13 / 13 |
+| A | overlap | 23 | 22 / 0 / 1 | 23 / 12 | 20 / 16 |
+| A | no overlap | 6 | 2 / 4 / 0 | 3 / 3 | 4 / 2 |
+| B | overlap | 15 | 11 / 2 / 2 | 14 / 9 | 11 / 13 |
 | B | no overlap | 0 | 0 / 0 / 0 | 0 / 0 | 0 / 0 |
 
 Reading it, without going further than the counts allow:
 
-- 41 of 45 comparisons are overlap, so the no-overlap cell is too small to
-  answer the question this split was built for.
-- The 4 no-overlap comparisons come from two fixtures: three runs of
-  `missing_post_key` and one run of `non_unique_get`.
-- In those 4, RAG-on and RAG-off are level on wins (2 and 2) and on
-  `no_fabrication` (2 and 2). That is 4 comparisons and supports no
-  conclusion in either direction.
-- In Group B, RAG-on's advantage is in `no_fabrication` (15 vs 8) while
-  `points_to_fix_location` is level (13 vs 13), and every Group B comparison
-  is overlap. That is consistent with the overlap bias and does not establish
-  it.
-- Overlap is mostly fixed per fixture, so more runs of the current fixtures
-  will not fill the no-overlap cell. New fixtures are needed.
+- 38 of 44 scored comparisons are overlap, so the no-overlap cell is still too
+  small to answer the question this split was built for.
+- The 6 no-overlap comparisons are three runs each of `non_unique_get` (RAG-off
+  won all three) and `missing_post_key` (RAG-on 2, RAG-off 1).
+- In those 6, RAG-off won 4 and RAG-on 2, and `no_fabrication` is level at 3 and
+  3. Six comparisons from two fixtures support no conclusion in either
+  direction.
+- In Group B, RAG-on leads on `no_fabrication` (14 vs 9) and trails on
+  `points_to_fix_location` (11 vs 13), and every Group B comparison is overlap.
+- New fixtures are still needed to fill the no-overlap cell.
 
 This run is provisional for the reason at the top of this section.
 
