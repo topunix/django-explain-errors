@@ -982,7 +982,7 @@ def print_summary(fixtures, calls, judgments, generator_model, judge_model, timi
     print(f"Generation failures: {generation['failures']} of {generation['calls']} calls")
     print(f"Skipped pairs (generation failure, not judged): {skipped_pairs}")
     if judge_failures:
-        print(f"judge failures (malformed response): {judge_failures}")
+        print(f"judge failures: {judge_failures}")
 
     # A judge that failed on more than a third of its calls didn't produce a
     # reliable sample -- printing win tallies from what's left reads as a

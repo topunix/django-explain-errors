@@ -5,7 +5,7 @@ real API calls.
 """
 import json
 import unittest
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, call
 
 from evals.fixtures import Fixture
 from evals.judge import (
@@ -562,3 +562,181 @@ class CompareRetryTest(unittest.TestCase):
         result = compare(client, "m", "tb", fixture, "src", "off", "on", rng=_FixedRng(0.1))
 
         self.assertEqual(result["retries"], 0)
+
+
+def _reply(content, prompt_tokens=7, completion_tokens=3, finish_reason="stop"):
+    return MagicMock(
+        choices=[MagicMock(message=MagicMock(content=content), finish_reason=finish_reason)],
+        usage=MagicMock(prompt_tokens=prompt_tokens, completion_tokens=completion_tokens),
+    )
+
+
+def _scripted_client(*outcomes):
+    """Each call returns, or raises, the next outcome."""
+    client = MagicMock()
+    client.chat.completions.create.side_effect = list(outcomes)
+    return client
+
+
+class CompareEmptyReplyTest(unittest.TestCase):
+
+    def _compare(self, client, **kwargs):
+        kwargs.setdefault("rng", _FixedRng(0.1))
+        kwargs.setdefault("sleep", lambda s: None)
+        return compare(client, "m", "tb", _make_fixture(), "src", "off", "on", **kwargs)
+
+    def test_none_content_is_retried_with_backoff(self):
+        client = _scripted_client(_reply(None), _reply(VALID_RESPONSE))
+        sleeps = []
+
+        result = self._compare(client, sleep=sleeps.append)
+
+        self.assertFalse(result["judge_failure"])
+        self.assertEqual(result["retries"], 1)
+        self.assertEqual(len(sleeps), 1)
+        self.assertEqual(client.chat.completions.create.call_count, 2)
+
+    def test_whitespace_only_content_is_retried(self):
+        client = _scripted_client(_reply("  \n\t "), _reply(VALID_RESPONSE))
+
+        result = self._compare(client)
+
+        self.assertFalse(result["judge_failure"])
+        self.assertEqual(result["retries"], 1)
+
+    def test_retry_sends_the_same_request(self):
+        client = _scripted_client(_reply(None), _reply(VALID_RESPONSE))
+
+        self._compare(client)
+
+        first, second = client.chat.completions.create.call_args_list
+        self.assertEqual(first, second)
+
+    def test_empty_on_every_attempt_is_a_judge_failure(self):
+        client = _scripted_client(*[_reply(None, finish_reason="stop")] * 3)
+
+        result = self._compare(client, max_attempts=3)
+
+        self.assertTrue(result["judge_failure"])
+        self.assertEqual(result["retries"], 2)
+        self.assertEqual(client.chat.completions.create.call_count, 3)
+        self.assertEqual(
+            result["error"],
+            "judge returned no content after 3 attempts (last finish_reason: stop)",
+        )
+
+    def test_error_omits_a_missing_finish_reason(self):
+        client = _scripted_client(*[_reply(None, finish_reason=None)] * 2)
+
+        result = self._compare(client, max_attempts=2)
+
+        self.assertEqual(result["error"], "judge returned no content after 2 attempts")
+
+    def test_empty_reply_at_the_output_cap_is_not_retried(self):
+        from evals.judge import JUDGE_MAX_TOKENS
+
+        client = _scripted_client(_reply(None, finish_reason="length"), _reply(VALID_RESPONSE))
+
+        result = self._compare(client, sleep=lambda s: self.fail("must not sleep"))
+
+        self.assertTrue(result["judge_failure"])
+        self.assertEqual(result["retries"], 0)
+        self.assertEqual(client.chat.completions.create.call_count, 1)
+        self.assertEqual(
+            result["error"],
+            f"judge hit the output cap with no content (JUDGE_MAX_TOKENS={JUDGE_MAX_TOKENS})",
+        )
+
+    def test_output_cap_after_an_empty_reply_stops_the_retries(self):
+        client = _scripted_client(
+            _reply(None, 100, 20),
+            _reply("  ", 101, 30, finish_reason="length"),
+            _reply(VALID_RESPONSE),
+        )
+
+        result = self._compare(client)
+
+        self.assertTrue(result["judge_failure"])
+        self.assertEqual(result["retries"], 1)
+        self.assertEqual(client.chat.completions.create.call_count, 2)
+        self.assertEqual(result["prompt_tokens"], 201)
+        self.assertEqual(result["completion_tokens"], 50)
+
+    def test_malformed_reply_after_an_empty_one_is_not_retried(self):
+        client = _scripted_client(_reply(None), _reply("not json"), _reply(VALID_RESPONSE))
+
+        result = self._compare(client)
+
+        self.assertTrue(result["judge_failure"])
+        self.assertIn("not valid JSON", result["error"])
+        self.assertEqual(result["retries"], 1)
+        self.assertEqual(client.chat.completions.create.call_count, 2)
+
+    def test_rate_limit_and_empty_reply_share_the_attempt_budget(self):
+        import openai
+
+        client = _scripted_client(
+            _openai_error(openai.RateLimitError, 429), _reply(None), _reply(VALID_RESPONSE)
+        )
+
+        result = self._compare(client, max_attempts=3)
+
+        self.assertFalse(result["judge_failure"])
+        self.assertEqual(result["retries"], 2)
+        self.assertEqual(client.chat.completions.create.call_count, 3)
+
+    def test_mixed_retries_never_exceed_max_attempts(self):
+        import openai
+
+        client = _scripted_client(
+            _openai_error(openai.RateLimitError, 429), _reply(None), _reply(VALID_RESPONSE)
+        )
+
+        result = self._compare(client, max_attempts=2)
+
+        self.assertTrue(result["judge_failure"])
+        self.assertEqual(result["retries"], 1)
+        self.assertEqual(client.chat.completions.create.call_count, 2)
+
+    def test_tokens_are_summed_across_attempts_on_success(self):
+        client = _scripted_client(
+            _reply(None, 100, 20), _reply(VALID_RESPONSE, 101, 30)
+        )
+
+        result = self._compare(client)
+
+        self.assertEqual(result["prompt_tokens"], 201)
+        self.assertEqual(result["completion_tokens"], 50)
+
+    def test_tokens_are_summed_across_attempts_on_exhaustion(self):
+        client = _scripted_client(_reply(None, 100, 20), _reply(None, 101, 30))
+
+        result = self._compare(client, max_attempts=2)
+
+        self.assertTrue(result["judge_failure"])
+        self.assertEqual(result["prompt_tokens"], 201)
+        self.assertEqual(result["completion_tokens"], 50)
+
+    def test_tokens_from_an_empty_reply_survive_a_later_api_error(self):
+        import openai
+
+        client = _scripted_client(
+            _reply(None, 100, 20), _openai_error(openai.AuthenticationError, 401)
+        )
+
+        result = self._compare(client)
+
+        self.assertTrue(result["judge_failure"])
+        self.assertEqual(result["retries"], 1)
+        self.assertEqual(result["prompt_tokens"], 100)
+        self.assertEqual(result["completion_tokens"], 20)
+
+    def test_position_rng_is_drawn_once_despite_empty_replies(self):
+        client = _scripted_client(_reply(None), _reply(None), _reply(VALID_RESPONSE))
+        rng = MagicMock()
+        rng.random.return_value = 0.1
+
+        result = self._compare(client, rng=rng)
+
+        self.assertEqual(rng.method_calls, [call.random()])
+        self.assertTrue(result["rag_on_is_a"])

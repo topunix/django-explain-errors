@@ -151,6 +151,12 @@ class JudgeParseError(Exception):
     """
 
 
+class JudgeEmptyReplyError(Exception):
+    """Raised when the judge call succeeds but returns no content, short of the
+    output cap. A provider fault rather than a judgment, so it is retried.
+    """
+
+
 def get_judge_client():
     import os
 
@@ -181,9 +187,10 @@ def get_judge_model():
     return model
 
 
-# Retry policy for the judge API call itself (not for malformed responses,
-# which stay judge failures: a retry would just roll the nondeterministic
-# judge again). Exponential backoff with full jitter, capped attempts.
+# Retry policy for transient API errors and empty replies (not for malformed
+# responses or replies that hit the output cap, which stay judge failures: a
+# retry would just roll the nondeterministic judge again). Exponential backoff
+# with full jitter, capped attempts.
 MAX_ATTEMPTS = 5
 BACKOFF_BASE_SECONDS = 1.0
 BACKOFF_MAX_SECONDS = 30.0
@@ -193,8 +200,8 @@ BACKOFF_MAX_SECONDS = 30.0
 # in-flight request, and at the default judge concurrency that reservation
 # alone can trigger HTTP 402 on a small balance. Observed judge replies
 # reach about 12k completion tokens (longest 11,974 in the first full
-# baseline run); a reply that hits the cap becomes a judge failure, so the
-# cap leaves roughly 2.7x headroom.
+# baseline run); a reply that hits the cap becomes a judge failure, with or
+# without content, so the cap leaves roughly 2.7x headroom.
 JUDGE_MAX_TOKENS = 32000
 
 # Jitter must never touch the position rng passed to `compare`: drawing from
@@ -204,11 +211,14 @@ _jitter_rng = random.Random()
 
 
 def _is_retryable(exc):
-    """Rate limits, timeouts, dropped connections, and 5xx. Anything else
-    (bad key, bad request, malformed response) fails immediately.
+    """Empty replies, rate limits, timeouts, dropped connections, and 5xx.
+    Anything else (bad key, bad request, malformed response, output cap hit)
+    fails immediately.
     """
     import openai
 
+    if isinstance(exc, JudgeEmptyReplyError):
+        return True
     if isinstance(
         exc,
         (openai.RateLimitError, openai.APITimeoutError, openai.APIConnectionError),
@@ -220,9 +230,40 @@ def _is_retryable(exc):
     )
 
 
-def _create_with_retry(client, model, prompt, max_attempts, sleep):
-    """Call the judge. Returns (response, retries). On exhaustion, raises
-    the last error with `.retries` set to the retries spent.
+def _add_usage(tokens, usage):
+    """Add one response's usage to the running totals. A total stays None
+    until some attempt reports it.
+    """
+    for key in tokens:
+        spent = getattr(usage, key, None)
+        if spent is not None:
+            tokens[key] = (tokens[key] or 0) + spent
+
+
+def _require_content(response, attempts):
+    """Return the reply's text. A reply with none raises JudgeEmptyReplyError,
+    or JudgeParseError (not retried) if it hit the output cap.
+    """
+    choice = response.choices[0]
+    content = choice.message.content
+    if content and content.strip():
+        return content
+    finish_reason = getattr(choice, "finish_reason", None)
+    if finish_reason == "length":
+        raise JudgeParseError(
+            f"judge hit the output cap with no content (JUDGE_MAX_TOKENS={JUDGE_MAX_TOKENS})"
+        )
+    message = f"judge returned no content after {attempts} attempts"
+    if finish_reason:
+        message += f" (last finish_reason: {finish_reason})"
+    raise JudgeEmptyReplyError(message)
+
+
+def _create_with_retry(client, model, prompt, max_attempts, sleep, tokens):
+    """Call the judge until it returns content. Returns (content, retries).
+    On exhaustion, raises the last error with `.retries` set to the retries
+    spent. Usage from every response, empty ones included, is added to
+    `tokens`.
     """
     retries = 0
     while True:
@@ -232,7 +273,8 @@ def _create_with_retry(client, model, prompt, max_attempts, sleep):
                 messages=[{"role": "user", "content": prompt}],
                 max_tokens=JUDGE_MAX_TOKENS,
             )
-            return response, retries
+            _add_usage(tokens, getattr(response, "usage", None))
+            return _require_content(response, attempts=retries + 1), retries
         except Exception as exc:
             if not _is_retryable(exc) or retries + 1 >= max_attempts:
                 exc.retries = retries
@@ -373,8 +415,10 @@ def compare(
     `rag_on_is_a`, if given, is the A/B assignment already drawn by the
     caller (evals/run.py draws every position up front, in order, so that
     concurrent judging can't change them); otherwise it is drawn from `rng`.
-    Transient API errors are retried up to `max_attempts` calls in total;
-    the retries spent land in the result's `retries`, success or failure.
+    Transient API errors and empty replies are retried up to `max_attempts`
+    calls in total, except an empty reply that hit the output cap; the retries
+    spent land in the result's `retries`, and the tokens of every attempt that
+    reported usage are summed, success or failure.
 
     `source_text` (see format_source_section) is the same for both sides of
     this comparison -- it exists so the judge can verify a specific claim
@@ -396,18 +440,15 @@ def compare(
 
     prompt = build_judge_prompt(traceback_text, fixture, source_text, explanation_a, explanation_b)
 
-    # Captured as soon as the API call itself succeeds, so a parse failure
-    # afterward still leaves the tokens that call actually spent on the
-    # judge failure record below -- the judge model was paid for either way.
-    prompt_tokens = completion_tokens = None
+    # Filled in as each API call returns, so a later failure still leaves the
+    # tokens actually spent on the judge failure record below -- the judge
+    # model was paid for either way.
+    tokens = {"prompt_tokens": None, "completion_tokens": None}
     retries = 0
     try:
-        response, retries = _create_with_retry(client, model, prompt, max_attempts, sleep)
-        usage = getattr(response, "usage", None)
-        if usage is not None:
-            prompt_tokens = usage.prompt_tokens
-            completion_tokens = usage.completion_tokens
-        raw_text = response.choices[0].message.content
+        raw_text, retries = _create_with_retry(
+            client, model, prompt, max_attempts, sleep, tokens
+        )
         parsed = parse_judge_response(raw_text)
 
         # Guard against the "empty claims list" version of a skipped lookup:
@@ -434,8 +475,7 @@ def compare(
             "a": None,
             "b": None,
             "reasoning": None,
-            "prompt_tokens": prompt_tokens,
-            "completion_tokens": completion_tokens,
+            **tokens,
             "retries": retries,
         }
 
@@ -451,7 +491,6 @@ def compare(
         "a": _side_result(parsed["a"]),
         "b": _side_result(parsed["b"]),
         "reasoning": parsed["reasoning"],
-        "prompt_tokens": prompt_tokens,
-        "completion_tokens": completion_tokens,
+        **tokens,
         "retries": retries,
     }
