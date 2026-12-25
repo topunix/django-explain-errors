@@ -11,8 +11,13 @@ from django.test import override_settings
 
 from evals.real_world.audit import source_files
 from explain_errors.client import BACKEND_LOCAL, get_embed_backend
-from explain_errors.rag.indexer import CHUNK_EXTENSIONS, build_index, chunk_file, get_embed_model
-from explain_errors.sanitize import sanitize_traceback
+from explain_errors.rag.indexer import (
+    CHUNK_EXTENSIONS,
+    _sanitize_chunk,
+    build_index,
+    chunk_file,
+    get_embed_model,
+)
 
 # In the git-ignored directory of checkouts.
 INDEXES_DIRNAME = ".indexes"
@@ -85,12 +90,15 @@ def get_index(fixture, checkout, allow_cost=False):
 
 
 def _chunks(files):
-    """What build_index() embeds for `files`, as (path, start, end, text)."""
+    """What build_index() embeds and stores for `files`, as (path, start, end,
+    text): each chunk redacted, and split if it is too long to embed.
+    """
     return [
-        (path, start, end, sanitize_traceback(text))
+        (path, *piece)
         for path in files
         for start, end, text in chunk_file(path)
         if text.strip()
+        for piece in _sanitize_chunk(start, end, text)
     ]
 
 

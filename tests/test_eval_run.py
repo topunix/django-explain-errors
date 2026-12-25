@@ -3,8 +3,10 @@
 Fully mocked / subprocess-isolated, same as the rest of the eval harness's
 plumbing tests: no real API calls anywhere in this file.
 """
+import contextlib
 import glob
 import hashlib
+import io
 import json
 import logging
 import os
@@ -180,6 +182,32 @@ class TallyJudgmentsTest(unittest.TestCase):
         ]
         result = tally_judgments(judgments)
         self.assertEqual(result["claim_counts_by_group"]["A"], {"rag_on": 0, "rag_off": 0})
+
+
+class OtherGroupsTest(unittest.TestCase):
+    """The tallies and the summary with groups that are not A and B."""
+
+    def test_the_tallies(self):
+        judgments = [_judgment("x", "rag_on"), _judgment("y", "tie")]
+        tallied = tally_judgments(judgments, groups=("x", "y"))
+        self.assertEqual(list(tallied["wins_by_group"]), ["x", "y"])
+        self.assertEqual(tallied["wins_by_group"]["x"]["rag_on"], 1)
+        self.assertEqual(tallied["wins_by_group"]["y"]["tie"], 1)
+        self.assertEqual(list(tallied["claim_counts_by_group"]), ["x", "y"])
+        split = tally_overlap_split([_scored("y", "overlap", "tie", True)], groups=("x", "y"))
+        self.assertEqual(list(split["by_group"]), ["x", "y"])
+        self.assertEqual(split["by_group"]["y"]["overlap"]["comparisons"], 1)
+
+    def test_the_summary(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            print_summary(
+                [], [], [_judgment("x", "rag_on")], "g", "j",
+                group_labels={"x": "x -- the first", "y": "y -- the second"},
+            )
+        self.assertIn("  Group x -- the first: RAG-on 1, RAG-off 0, tie 0  (of 1)", out.getvalue())
+        self.assertIn("  Group y no_overlap: comparisons=0", out.getvalue())
+        self.assertNotIn("Group A", out.getvalue())
 
 
 class TallyLatencyAndUsageTest(unittest.TestCase):

@@ -325,21 +325,27 @@ a finding are in "Real-world fixtures" in METHODOLOGY.md.
 
 ```bash
 export OPENAI_API_KEY=...
+export EVAL_JUDGE_API_KEY=...
+export EVAL_JUDGE_BASE_URL=https://openrouter.ai/api/v1
+export EVAL_JUDGE_MODEL=anthropic/claude-...
 python evals/real_world/run.py --runs 3
 ```
 
 For each fixture this fetches and audits the source, builds its index, and
-explains the recorded traceback `N` times without RAG and `N` times with it. A
-`LEAK` or `INVALID` finding stops the run before anything is paid for. The
-project's code is never run. There is no judge call, so no judge credentials are
-needed. With no fixtures, it says so and exits.
+explains the recorded traceback `N` times without RAG and `N` times with it. Then
+the judge compares the two explanations of each pair. A `LEAK` or `INVALID`
+finding stops the run before anything is paid for, and so do missing credentials.
+The project's code is never run. With no fixtures, it says so and exits.
 
 - `--runs N`: default 1.
 - `--fixture NAME`: only this fixture. Repeatable.
 - `--allow-index-cost`: build an index even if its estimated cost is above $0.10.
+- `--no-judge`: only explain. No judge credentials are needed.
+- `--seed N`, `--judge-concurrency N`: as for `evals/run.py` (see
+  [Running it](#running-it)).
 
-It uses the generator's environment variables above, and needs the `[rag]` extra
-and git. Indexes are cached, so a second run embeds only its queries.
+It uses the generator's and the judge's environment variables above, and needs
+the `[rag]` extra and git. Indexes are cached, so a second run embeds only its queries.
 
 It writes `evals/results/real-world-<timestamp>.json` (git-ignored):
 
@@ -350,8 +356,38 @@ It writes `evals/results/real-world-<timestamp>.json` (git-ignored):
 | `fixtures` | By name: `repo_url`; `commit`, the source used; `frames`, how many there are and are `mapped` to the source, and which are `unmapped`; `line_drift`, how many recorded lines match the source, and the `mismatches`; `index`, its size, estimated cost and whether it was reused. |
 | `calls` | One per call, with the fields of the synthetic file except `group` and `status_code`. |
 
-How the replay works and its limits are in "Real-world fixtures" in
+Unless it was run with `--no-judge`, the file also has:
+
+| Field | Meaning |
+|---|---|
+| `judge_model`, `seed`, `timing`, `judge_sources` | As in the synthetic results file. |
+| `judgments` | One per pair of calls, as in the synthetic file, `overlap` included. `group` is `fix_in_traceback` or `fix_outside_traceback`. |
+| `tallies` | The counts below. |
+
+| Field of `tallies` | Meaning |
+|---|---|
+| `wins_by_group`, `question_yes_counts_by_group`, `claim_counts_by_group` | Wins and ties, yes answers per question, and claims, for each side. By group and `overall`. |
+| `overlap_split` | `by_group`, the same split as the synthetic file's, and `unknown`, the comparisons it leaves out. |
+| `skipped_pairs` | Pairs that were not judged because a call had no explanation. |
+| `judge_failures`, `judge_retries` | Comparisons without a usable verdict, and repeated judge requests. |
+| `generation` | `failures` out of `calls` that gave no explanation. |
+| `retrieval` | `failures` out of the RAG-on `calls` in which retrieval failed, so that the traceback was all the model had. |
+
+The printed summary has the same counts, after a line per fixture with how many
+frames were mapped and how many recorded lines have drifted. It is laid out like
+the synthetic one (see [Reading the summary](#reading-the-summary)).
+
+These numbers are provisional, because the judge is not calibrated yet, and are
+reported apart from the synthetic set's. What the judge is shown, what the two
+groups mean, how the replay works and its limits are in "Real-world fixtures" in
 METHODOLOGY.md.
+
+**In CI:** Actions tab > Real-world evals > Run workflow
+(`.github/workflows/real-world-evals.yml`, manual only). It takes the inputs of
+the `Evals` workflow, `runs`, `fixture`, `seed` and `generator_model`, and the same
+secrets and variables (see [Running in CI](#running-in-ci)). The summary is on the
+run page, and the results file is in the `real-world-eval-results` artifact, kept
+90 days. With no fixtures, the run succeeds and there is no artifact.
 
 ## Reading the summary
 

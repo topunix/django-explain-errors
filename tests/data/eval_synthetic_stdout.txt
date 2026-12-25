@@ -1,0 +1,60 @@
+Resetting fixture app database...
+Building RAG index against /app ...
+Indexed 3 chunks from 2 files.
+Running 3 fixture(s) x 2 run(s) x 2 (RAG off/on)...
+Judging (concurrency 1)...
+
+Wrote 20260102T030405Z.json
+
+generator: gpt-6-luna   judge: anthropic/claude-sonnet-5
+fixtures: 3   calls: 12   judgments: 6
+Generation failures: 1 of 12 calls
+Skipped pairs (generation failure, not judged): 1
+judge failures: 1
+
+Wins by group (this is the headline, not the aggregate):
+  Group A -- RAG predicted to help: RAG-on 1, RAG-off 1, tie 0  (of 2)
+  Group B -- RAG predicted neutral: RAG-on 1, RAG-off 0, tie 1  (of 2)
+
+Per-question yes counts by group:
+  Group A:
+    identifies_cause         rag_on=2    rag_off=2
+    points_to_fix_location   rag_on=2    rag_off=0
+    fix_would_work           rag_on=2    rag_off=0
+    written_for_learner      rag_on=2    rag_off=0
+    no_fabrication           rag_on=2    rag_off=0
+  Group B:
+    identifies_cause         rag_on=2    rag_off=2
+    points_to_fix_location   rag_on=2    rag_off=0
+    fix_would_work           rag_on=2    rag_off=0
+    written_for_learner      rag_on=2    rag_off=0
+    no_fabrication           rag_on=2    rag_off=0
+
+Claims recorded per side (0 across the board means the judge never checked):
+  Group A: rag_on=4    rag_off=2
+  Group B: rag_on=4    rag_off=2
+
+Split by overlap with the judge source (PROVISIONAL: the judge is not yet calibrated; raw counts):
+  Group A overlap: comparisons=1 wins rag_on=1 rag_off=0 tie=0; no_fabrication yes rag_on=1 rag_off=0; points_to_fix_location yes rag_on=1 rag_off=0
+  Group A no_overlap: comparisons=1 wins rag_on=0 rag_off=1 tie=0; no_fabrication yes rag_on=1 rag_off=0; points_to_fix_location yes rag_on=1 rag_off=0
+  Group B overlap: comparisons=1 wins rag_on=0 rag_off=0 tie=1; no_fabrication yes rag_on=1 rag_off=0; points_to_fix_location yes rag_on=1 rag_off=0
+  Group B no_overlap: comparisons=0 wins rag_on=0 rag_off=0 tie=0; no_fabrication yes rag_on=0 rag_off=0; points_to_fix_location yes rag_on=0 rag_off=0
+  unknown overlap (excluded from the cells above): 1
+
+Wall-clock time by phase:
+  generator: 1.0s (sequential)
+  judge: 1.0s (concurrency 1, 5 retries)
+
+Latency:
+  rag_off: mean 2.00s, p50 2.00s (n=6)
+  rag_on: mean 3.00s, p50 3.00s (n=6)
+
+Token usage:
+  Generator:
+    rag_off: prompt=600 completion=120 (~$0.0001)
+    rag_on: prompt=600 completion=120 (~$0.0001)
+    generator cost: ~$0.0002
+  Judge:
+    prompt=5000 completion=1000 (~$0.0200)
+    judge cost: ~$0.0200
+  estimated total (generator + judge): ~$0.0202

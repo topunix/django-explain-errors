@@ -1,0 +1,208 @@
+"""What the judge is given about a real-world fixture, and the tallies of its
+verdicts.
+
+The comparison itself, the draw of positions and the counting are those of the
+synthetic harness. What the judge sees and does not see is described in
+"Real-world fixtures" in evals/METHODOLOGY.md.
+"""
+import ast
+from collections import namedtuple
+from itertools import chain
+
+from evals.real_world.audit import definitions_named, fix_line_finder
+from evals.real_world.frames import innermost_frame
+from evals.run import (
+    JudgeSegment,
+    _source_texts_from_segments,
+    judge_all,
+    tag_overlap,
+    tally_generation,
+    tally_judgments,
+    tally_overlap_split,
+    tally_retries,
+)
+from explain_errors.sanitize import sanitize_traceback
+
+# How the summary labels each group.
+GROUP_LABELS = {
+    "fix_in_traceback": "fix_in_traceback -- the traceback names a file the fix is in",
+    "fix_outside_traceback": "fix_outside_traceback -- it names none of them",
+}
+OVERALL = "overall"
+
+# The most of one segment that the judge is shown: as much as the longest chunk
+# that RAG can retrieve. A fixture rarely has more than three segments, which is
+# 8,000 tokens at most.
+MAX_SEGMENT_CHARS = 8000
+CUT_MARKER = "... (cut here: the rest of this segment is not shown)"
+
+# Lines shown on each side of the innermost project frame's line where it is not
+# in a function, such as at the top level of a module.
+FRAME_CONTEXT_LINES = 10
+
+# The fixture as evals.judge.compare() takes it.
+JudgeFixture = namedtuple(
+    "JudgeFixture", ["name", "group", "expected_cause", "expected_fix_location"]
+)
+
+
+class JudgeSourceError(Exception):
+    """The judge would be shown a line of the fix."""
+
+
+def judge_fixture(fixture):
+    return JudgeFixture(
+        fixture.name,
+        "fix_in_traceback" if fixture.fix_in_traceback else "fix_outside_traceback",
+        fixture.expected_cause,
+        " and ".join(fixture.expected_fix_locations),
+    )
+
+
+def judge_segments(fixture, checkout, mapped):
+    """The JudgeSegments for a fixture that passed the audit: the source of each
+    expected fix location, and of the function that the innermost project frame
+    is in. One that lies within another is left out, unless the other is cut.
+
+    Raises JudgeSourceError if they, or the expected cause, have a line that the
+    fix adds. The audit does not see to that: it reads what is indexed, and a fix
+    location or a frame can be in a file that is not.
+    """
+    spans = chain(
+        _fix_location_spans(fixture, checkout), _innermost_frame_span(mapped, checkout)
+    )
+    texts = {span: _source(checkout, *span) for span in spans}
+    whole = [span for span, text in texts.items() if len(text) <= MAX_SEGMENT_CHARS]
+    segments = [
+        JudgeSegment(f"{path}:{start}-{end}", _cut(text), ((str(checkout / path), start, end),))
+        for (path, start, end), text in texts.items()
+        if not any(_lies_within((path, start, end), other) for other in whole)
+    ]
+    _check_no_fix_lines(fixture, segments)
+    return segments
+
+
+def _fix_location_spans(fixture, checkout):
+    """Yield (path, start, end) for each function or class that the expected fix
+    locations name, or for the whole file if one names none.
+    """
+    for location in fixture.expected_fix_locations:
+        path, _, name = location.partition(":")
+        if name:
+            for node in definitions_named(checkout / path, name):
+                yield (path, *_node_lines(node))
+        else:
+            yield path, 1, len(_lines(checkout / path))
+
+
+def _innermost_frame_span(mapped, checkout):
+    """Yield (path, start, end) for the function around the innermost project
+    frame's line, or for the lines around it if it is in no function. Nothing if
+    no frame is in the project, or the traceback has no usable line number.
+    """
+    innermost = innermost_frame(mapped)
+    if innermost is None:
+        return
+    path, line = innermost.path, innermost.frame.line
+    function = _function_at(checkout / path, line)
+    last = len(_lines(checkout / path))
+    if function:
+        yield (path, *_node_lines(function))
+    elif 1 <= line <= last:
+        yield path, max(line - FRAME_CONTEXT_LINES, 1), min(line + FRAME_CONTEXT_LINES, last)
+
+
+def _function_at(path, line):
+    """The syntax tree node of the innermost function that has `line` in it, or
+    None. Also None for a file that is not Python, or not of this version.
+    """
+    try:
+        tree = ast.parse(path.read_bytes())
+    except (SyntaxError, ValueError):
+        return None
+    around = [
+        node for node in ast.walk(tree)
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+        and node.lineno <= line <= node.end_lineno
+    ]
+    return max(around, key=lambda node: node.lineno, default=None)
+
+
+def _node_lines(node):
+    """The first and last line of a function or class, with its decorators."""
+    first = min([node.lineno, *(decorator.lineno for decorator in node.decorator_list)])
+    return first, node.end_lineno
+
+
+def _lines(path):
+    text = path.read_text(encoding="utf-8", errors="ignore")
+    return text.rstrip("\n").split("\n")
+
+
+def _source(checkout, path, start, end):
+    """These lines, redacted as everything that is sent to an API has to be."""
+    return sanitize_traceback(
+        "\n".join(_lines(checkout / path)[start - 1:end]), preserve_lines=True
+    )
+
+
+def _cut(text):
+    """`text`, cut at the last line break within MAX_SEGMENT_CHARS if it is longer."""
+    if len(text) <= MAX_SEGMENT_CHARS:
+        return text
+    head = text[:MAX_SEGMENT_CHARS + 1].rpartition("\n")[0] or text[:MAX_SEGMENT_CHARS]
+    return f"{head}\n{CUT_MARKER}"
+
+
+def _lies_within(span, other):
+    path, start, end = span
+    other_path, other_start, other_end = other
+    return span != other and path == other_path and other_start <= start and end <= other_end
+
+
+def _check_no_fix_lines(fixture, segments):
+    find_fix_lines = fix_line_finder(fixture)
+    shown = "\n".join([fixture.expected_cause, *(segment.content for segment in segments)])
+    found = {fix_line for line in shown.split("\n") for fix_line in find_fix_lines(line)}
+    leaks = sorted(found.difference(fixture.realistic_lines))
+    if leaks:
+        raise JudgeSourceError(
+            "\n".join(f"{fixture.name}: LEAK to the judge: {leak}" for leak in leaks)
+        )
+
+
+def judge_calls(fixtures, calls, segments_by_fixture, concurrency, seed):
+    """Compare the two explanations of each pair in `calls`. Returns the source
+    text the judge was shown, by fixture, and the judgments, tagged by overlap.
+    """
+    source_texts = _source_texts_from_segments(segments_by_fixture)
+    judgments = judge_all(
+        [judge_fixture(fixture) for fixture in fixtures], calls, {},
+        concurrency=concurrency, seed=seed, source_texts=source_texts,
+    )
+    return source_texts, tag_overlap(judgments, calls, segments_by_fixture)
+
+
+def tally(judgments, calls):
+    """The results file's "tallies". The counts by group also have them OVERALL."""
+    by_group = tally_judgments(judgments, GROUP_LABELS)
+    overall = tally_judgments(
+        [{**judgment, "group": OVERALL} for judgment in judgments], [OVERALL]
+    )
+    for key in ("wins_by_group", "question_yes_counts_by_group", "claim_counts_by_group"):
+        by_group[key].update(overall[key])
+    return {
+        **by_group,
+        "judge_retries": tally_retries(judgments),
+        "overlap_split": tally_overlap_split(judgments, GROUP_LABELS),
+        "generation": tally_generation(calls),
+        "retrieval": tally_retrieval(calls),
+    }
+
+
+def tally_retrieval(calls):
+    """Count the RAG-on calls where retrieval failed, which the package answers
+    from the traceback alone.
+    """
+    rag_on = [call for call in calls if call["rag_enabled"]]
+    return {"failures": sum(call["retrieval"] is None for call in rag_on), "calls": len(rag_on)}
