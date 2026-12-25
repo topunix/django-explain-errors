@@ -1,0 +1,13 @@
+diff --git a/bookmarks/services/assets.py b/bookmarks/services/assets.py
+index 2f635a8..1071596 100644
+--- a/bookmarks/services/assets.py
++++ b/bookmarks/services/assets.py
+@@ -244,7 +244,7 @@ def _generate_asset_filename(
+     asset: BookmarkAsset, filename: str, extension: str
+ ) -> str:
+     def sanitize_char(char):
+-        if char.isalnum() or char in ("-", "_", "."):
++        if (char.isascii() and char.isalnum()) or char in ("-", "_", "."):
+             return char
+         else:
+             return "_"

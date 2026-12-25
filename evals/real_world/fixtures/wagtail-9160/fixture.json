@@ -1,0 +1,21 @@
+{
+  "name": "wagtail-9160",
+  "repo_url": "https://github.com/wagtail/wagtail",
+  "license": "BSD-3-Clause",
+  "issue_url": "https://github.com/wagtail/wagtail/issues/9160",
+  "fix_url": "https://github.com/wagtail/wagtail/pull/9161",
+  "pre_fix_sha": "7eefd98dc2079ec4655b20f92ac8f53fb0bf2424",
+  "fix_sha": "be9b9232ab385d52ab020eb036e46fd66e50afad",
+  "expected_exception": "FilterFieldError",
+  "exception_message": "Cannot filter search results with field \"name\". Please add index.FilterField('name') to Image.search_fields.",
+  "expected_cause": "The image listing applies the tag filter before running the search, and the search backend refuses to filter on a field that is not declared as a filter field.",
+  "expected_fix_locations": [
+    "wagtail/images/views/images.py:BaseListingView.get_context_data"
+  ],
+  "fix_in_traceback": true,
+  "source_paths": [
+    "wagtail"
+  ],
+  "index_exclude": [],
+  "realistic_lines": []
+}

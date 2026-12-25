@@ -1,0 +1,114 @@
+Traceback (most recent call last):
+  File "/opt/nautobot/lib/python3.10/site-packages/django/core/handlers/exception.py", line 55, in inner
+    response = get_response(request)
+  File "/opt/nautobot/lib/python3.10/site-packages/django/core/handlers/base.py", line 220, in _get_response
+    response = response.render()
+  File "/opt/nautobot/lib/python3.10/site-packages/django/template/response.py", line 114, in render
+    self.content = self.rendered_content
+  File "/opt/nautobot/lib/python3.10/site-packages/rest_framework/response.py", line 74, in rendered_content
+    ret = renderer.render(self.data, accepted_media_type, context)
+  File "/opt/nautobot/lib/python3.10/site-packages/nautobot/core/views/renderers.py", line 372, in render
+    return super().render(data, accepted_media_type=accepted_media_type, renderer_context=renderer_context)
+  File "/opt/nautobot/lib/python3.10/site-packages/rest_framework/renderers.py", line 732, in render
+    ret = template.render(context, request=renderer_context['request'])
+  File "/opt/nautobot/lib/python3.10/site-packages/django/template/backends/django.py", line 61, in render
+    return self.template.render(context)
+  File "/opt/nautobot/lib/python3.10/site-packages/django/template/base.py", line 175, in render
+    return self._render(context)
+  File "/opt/nautobot/lib/python3.10/site-packages/django/template/base.py", line 167, in _render
+    return self.nodelist.render(context)
+  File "/opt/nautobot/lib/python3.10/site-packages/django/template/base.py", line 1005, in render
+    return SafeString("".join([node.render_annotated(context) for node in self]))
+  File "/opt/nautobot/lib/python3.10/site-packages/django/template/base.py", line 1005, in <listcomp>
+    return SafeString("".join([node.render_annotated(context) for node in self]))
+  File "/opt/nautobot/lib/python3.10/site-packages/django/template/base.py", line 966, in render_annotated
+    return self.render(context)
+  File "/opt/nautobot/lib/python3.10/site-packages/django/template/loader_tags.py", line 157, in render
+    return compiled_parent._render(context)
+  File "/opt/nautobot/lib/python3.10/site-packages/django/template/base.py", line 167, in _render
+    return self.nodelist.render(context)
+  File "/opt/nautobot/lib/python3.10/site-packages/django/template/base.py", line 1005, in render
+    return SafeString("".join([node.render_annotated(context) for node in self]))
+  File "/opt/nautobot/lib/python3.10/site-packages/django/template/base.py", line 1005, in <listcomp>
+    return SafeString("".join([node.render_annotated(context) for node in self]))
+  File "/opt/nautobot/lib/python3.10/site-packages/django/template/base.py", line 966, in render_annotated
+    return self.render(context)
+  File "/opt/nautobot/lib/python3.10/site-packages/django/template/loader_tags.py", line 157, in render
+    return compiled_parent._render(context)
+  File "/opt/nautobot/lib/python3.10/site-packages/django/template/base.py", line 167, in _render
+    return self.nodelist.render(context)
+  File "/opt/nautobot/lib/python3.10/site-packages/django/template/base.py", line 1005, in render
+    return SafeString("".join([node.render_annotated(context) for node in self]))
+  File "/opt/nautobot/lib/python3.10/site-packages/django/template/base.py", line 1005, in <listcomp>
+    return SafeString("".join([node.render_annotated(context) for node in self]))
+  File "/opt/nautobot/lib/python3.10/site-packages/django/template/base.py", line 966, in render_annotated
+    return self.render(context)
+  File "/opt/nautobot/lib/python3.10/site-packages/django/template/loader_tags.py", line 157, in render
+    return compiled_parent._render(context)
+  File "/opt/nautobot/lib/python3.10/site-packages/django/template/base.py", line 167, in _render
+    return self.nodelist.render(context)
+  File "/opt/nautobot/lib/python3.10/site-packages/django/template/base.py", line 1005, in render
+    return SafeString("".join([node.render_annotated(context) for node in self]))
+  File "/opt/nautobot/lib/python3.10/site-packages/django/template/base.py", line 1005, in <listcomp>
+    return SafeString("".join([node.render_annotated(context) for node in self]))
+  File "/opt/nautobot/lib/python3.10/site-packages/django/template/base.py", line 966, in render_annotated
+    return self.render(context)
+  File "/opt/nautobot/lib/python3.10/site-packages/django/template/loader_tags.py", line 63, in render
+    result = block.nodelist.render(context)
+  File "/opt/nautobot/lib/python3.10/site-packages/django/template/base.py", line 1005, in render
+    return SafeString("".join([node.render_annotated(context) for node in self]))
+  File "/opt/nautobot/lib/python3.10/site-packages/django/template/base.py", line 1005, in <listcomp>
+    return SafeString("".join([node.render_annotated(context) for node in self]))
+  File "/opt/nautobot/lib/python3.10/site-packages/django/template/base.py", line 966, in render_annotated
+    return self.render(context)
+  File "/opt/nautobot/lib/python3.10/site-packages/django/template/defaulttags.py", line 321, in render
+    return nodelist.render(context)
+  File "/opt/nautobot/lib/python3.10/site-packages/django/template/base.py", line 1005, in render
+    return SafeString("".join([node.render_annotated(context) for node in self]))
+  File "/opt/nautobot/lib/python3.10/site-packages/django/template/base.py", line 1005, in <listcomp>
+    return SafeString("".join([node.render_annotated(context) for node in self]))
+  File "/opt/nautobot/lib/python3.10/site-packages/django/template/base.py", line 966, in render_annotated
+    return self.render(context)
+  File "/opt/nautobot/lib/python3.10/site-packages/django/template/library.py", line 237, in render
+    output = self.func(*resolved_args, **resolved_kwargs)
+  File "/opt/nautobot/lib/python3.10/site-packages/nautobot/core/templatetags/ui_framework.py", line 30, in render_components
+    return format_html_join("\n", "{}", ([component.render(context)] for component in components))
+  File "/opt/nautobot/lib/python3.10/site-packages/django/utils/html.py", line 130, in format_html_join
+    conditional_escape(sep).join(
+  File "/opt/nautobot/lib/python3.10/site-packages/django/utils/html.py", line 130, in <genexpr>
+    conditional_escape(sep).join(
+  File "/opt/nautobot/lib/python3.10/site-packages/nautobot/core/templatetags/ui_framework.py", line 30, in <genexpr>
+    return format_html_join("\n", "{}", ([component.render(context)] for component in components))
+  File "/opt/nautobot/lib/python3.10/site-packages/nautobot/core/ui/object_detail.py", line 444, in render
+    tab_content = render_component_template(self.LAYOUT_TEMPLATE_PATHS[self.layout], context)
+  File "/opt/nautobot/lib/python3.10/site-packages/nautobot/core/ui/utils.py", line 39, in render_component_template
+    return get_template(template_path).render(flatten_context(context))
+  File "/opt/nautobot/lib/python3.10/site-packages/django/template/backends/django.py", line 61, in render
+    return self.template.render(context)
+  File "/opt/nautobot/lib/python3.10/site-packages/django/template/base.py", line 175, in render
+    return self._render(context)
+  File "/opt/nautobot/lib/python3.10/site-packages/django/template/base.py", line 167, in _render
+    return self.nodelist.render(context)
+  File "/opt/nautobot/lib/python3.10/site-packages/django/template/base.py", line 1005, in render
+    return SafeString("".join([node.render_annotated(context) for node in self]))
+  File "/opt/nautobot/lib/python3.10/site-packages/django/template/base.py", line 1005, in <listcomp>
+    return SafeString("".join([node.render_annotated(context) for node in self]))
+  File "/opt/nautobot/lib/python3.10/site-packages/django/template/base.py", line 966, in render_annotated
+    return self.render(context)
+  File "/opt/nautobot/lib/python3.10/site-packages/django/template/library.py", line 237, in render
+    output = self.func(*resolved_args, **resolved_kwargs)
+  File "/opt/nautobot/lib/python3.10/site-packages/nautobot/core/templatetags/ui_framework.py", line 30, in render_components
+    return format_html_join("\n", "{}", ([component.render(context)] for component in components))
+  File "/opt/nautobot/lib/python3.10/site-packages/django/utils/html.py", line 130, in format_html_join
+    conditional_escape(sep).join(
+  File "/opt/nautobot/lib/python3.10/site-packages/django/utils/html.py", line 130, in <genexpr>
+    conditional_escape(sep).join(
+  File "/opt/nautobot/lib/python3.10/site-packages/nautobot/core/templatetags/ui_framework.py", line 30, in <genexpr>
+    return format_html_join("\n", "{}", ([component.render(context)] for component in components))
+  File "/opt/nautobot/lib/python3.10/site-packages/nautobot/core/ui/object_detail.py", line 579, in render
+    if not self.should_render(context):
+  File "/opt/nautobot/lib/python3.10/site-packages/nautobot/core/ui/object_detail.py", line 1796, in should_render
+    self.relationships_data = obj.get_relationships_with_related_objects(
+  File "/opt/nautobot/lib/python3.10/site-packages/nautobot/extras/models/relationships.py", line 287, in get_relationships_with_related_objects
+    resp[side][relationship] = resp[side][relationship].first()
+KeyError: <Relationship: IPv4 to IPv6 Prefix Mapping>

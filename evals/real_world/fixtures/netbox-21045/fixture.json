@@ -1,0 +1,21 @@
+{
+  "name": "netbox-21045",
+  "repo_url": "https://github.com/netbox-community/netbox",
+  "license": "Apache-2.0",
+  "issue_url": "https://github.com/netbox-community/netbox/issues/21045",
+  "fix_url": "https://github.com/netbox-community/netbox/pull/21056",
+  "pre_fix_sha": "6c824cc48f406a1a2eb3e1bb814be271dc1f5394",
+  "fix_sha": "20cc9265af1f3394e14d9529c93ef64396e5abde",
+  "expected_exception": "ValueError",
+  "exception_message": "Cannot use None as a query value",
+  "expected_cause": "The post-save signal that syncs cached scope fields loads the related objects with only their id and then saves them, so the fields it recomputes from were never loaded.",
+  "expected_fix_locations": [
+    "netbox/dcim/signals.py:sync_cached_scope_fields"
+  ],
+  "fix_in_traceback": true,
+  "source_paths": [
+    "netbox"
+  ],
+  "index_exclude": [],
+  "realistic_lines": []
+}

@@ -1,0 +1,21 @@
+{
+  "name": "authentik-13464",
+  "repo_url": "https://github.com/goauthentik/authentik",
+  "license": "MIT",
+  "issue_url": "https://github.com/goauthentik/authentik/issues/13464",
+  "fix_url": "https://github.com/goauthentik/authentik/pull/13466",
+  "pre_fix_sha": "58158f61e45a67d499793c2e42901ac257f419d6",
+  "fix_sha": "46d8be8d20b884d01cae2e10f6da46d9e2bb5581",
+  "expected_exception": "TypeError",
+  "exception_message": "authentik.sources.oauth.clients.oauth2.OAuth2Client.do_request() got multiple values for keyword argument 'auth'",
+  "expected_cause": "The Reddit OAuth client's get_access_token ignores the keyword arguments it is given and passes auth itself, so auth reaches the request twice.",
+  "expected_fix_locations": [
+    "authentik/sources/oauth/types/reddit.py:get_access_token"
+  ],
+  "fix_in_traceback": true,
+  "source_paths": [
+    "authentik"
+  ],
+  "index_exclude": [],
+  "realistic_lines": []
+}

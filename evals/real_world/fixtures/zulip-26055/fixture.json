@@ -1,0 +1,21 @@
+{
+  "name": "zulip-26055",
+  "repo_url": "https://github.com/zulip/zulip",
+  "license": "Apache-2.0",
+  "issue_url": "https://github.com/zulip/zulip/issues/26055",
+  "fix_url": "https://github.com/zulip/zulip/pull/26087",
+  "pre_fix_sha": "784622ee5d3e5bca4db9ebafba748acd797b427d",
+  "fix_sha": "ba6bf57dc3eb45acaa70fd046118940d6a4f1d4f",
+  "expected_exception": "ValidationError",
+  "exception_message": "[\"request['review']['body'] is not a string\"]",
+  "expected_cause": "GitHub sends a pull request review whose body is null, and the webhook requires the body to be a string.",
+  "expected_fix_locations": [
+    "zerver/webhooks/github/view.py:get_pull_request_review_body"
+  ],
+  "fix_in_traceback": true,
+  "source_paths": [
+    "zerver"
+  ],
+  "index_exclude": [],
+  "realistic_lines": []
+}

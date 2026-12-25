@@ -1,0 +1,21 @@
+{
+  "name": "linkding-1348",
+  "repo_url": "https://github.com/sissbruecker/linkding",
+  "license": "MIT",
+  "issue_url": "https://github.com/sissbruecker/linkding/issues/1348",
+  "fix_url": "https://github.com/sissbruecker/linkding/pull/1403",
+  "pre_fix_sha": "d547e351b5ab79779b3391e6c792911ff10cae4c",
+  "fix_sha": "6985d56e2622db32fc15eeb4f73c75e4c94fc23e",
+  "expected_exception": "UnicodeEncodeError",
+  "exception_message": "'ascii' codec can't encode character '\\xe9' in position 73: ordinal not in range(128)",
+  "expected_cause": "The asset file name keeps non-ASCII letters, because str.isalnum() accepts them, and the file system encoding here is ASCII.",
+  "expected_fix_locations": [
+    "bookmarks/services/assets.py:_generate_asset_filename"
+  ],
+  "fix_in_traceback": true,
+  "source_paths": [
+    "bookmarks"
+  ],
+  "index_exclude": [],
+  "realistic_lines": []
+}

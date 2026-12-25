@@ -1,0 +1,21 @@
+{
+  "name": "wagtail-9561",
+  "repo_url": "https://github.com/wagtail/wagtail",
+  "license": "BSD-3-Clause",
+  "issue_url": "https://github.com/wagtail/wagtail/issues/9561",
+  "fix_url": "https://github.com/wagtail/wagtail/pull/9572",
+  "pre_fix_sha": "9c29e6a12e3a06a01903fd20035ba870bd7bbf58",
+  "fix_sha": "e780207b35d7c5268bd2887d93739d869f7a5038",
+  "expected_exception": "AttributeError",
+  "exception_message": "'str' object has no attribute 'seek'",
+  "expected_cause": "When the upload is stored as a temporary file, the image field passes the file's path, a string, where a file object is expected.",
+  "expected_fix_locations": [
+    "wagtail/images/fields.py:to_python"
+  ],
+  "fix_in_traceback": true,
+  "source_paths": [
+    "wagtail"
+  ],
+  "index_exclude": [],
+  "realistic_lines": []
+}

@@ -1,0 +1,21 @@
+{
+  "name": "saleor-9978",
+  "repo_url": "https://github.com/saleor/saleor",
+  "license": "BSD-3-Clause",
+  "issue_url": "https://github.com/saleor/saleor/issues/9978",
+  "fix_url": "https://github.com/saleor/saleor/pull/10546",
+  "pre_fix_sha": "e3889061a44b5a6174feb377d8dca812581608f1",
+  "fix_sha": "7ae9f8e8d46fe6f5160d2d9724bedc92effe2e7c",
+  "expected_exception": "AttributeError",
+  "exception_message": "'NoneType' object has no attribute 'stock'",
+  "expected_cause": "A digital order line has no stock allocation when inventory tracking is turned off for the product, and the automatic fulfillment code assumes that an allocation exists.",
+  "expected_fix_locations": [
+    "saleor/order/actions.py:automatically_fulfill_digital_lines"
+  ],
+  "fix_in_traceback": true,
+  "source_paths": [
+    "saleor"
+  ],
+  "index_exclude": [],
+  "realistic_lines": []
+}

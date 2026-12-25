@@ -1,0 +1,21 @@
+{
+  "name": "inventree-8796",
+  "repo_url": "https://github.com/inventree/InvenTree",
+  "license": "MIT",
+  "issue_url": "https://github.com/inventree/InvenTree/issues/8796",
+  "fix_url": "https://github.com/inventree/InvenTree/pull/8814",
+  "pre_fix_sha": "bbeaf0e791dadcfdc77aef9ce1242d5043d1e680",
+  "fix_sha": "a13f5681a1a65eec9a59892cd53fc6d929703996",
+  "expected_exception": "ProgrammingError",
+  "exception_message": "multiple assignments to same column \"status_custom_key\"",
+  "expected_cause": "The custom status model field adds its companion _custom_key field to the model a second time when the model already has it, so the same column is assigned twice in one statement.",
+  "expected_fix_locations": [
+    "src/backend/InvenTree/generic/states/fields.py:contribute_to_class"
+  ],
+  "fix_in_traceback": false,
+  "source_paths": [
+    "src/backend/InvenTree"
+  ],
+  "index_exclude": [],
+  "realistic_lines": []
+}

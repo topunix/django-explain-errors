@@ -1,0 +1,24 @@
+{
+  "name": "nautobot-8885",
+  "repo_url": "https://github.com/nautobot/nautobot",
+  "license": "Apache-2.0",
+  "issue_url": "https://github.com/nautobot/nautobot/issues/8885",
+  "fix_url": "https://github.com/nautobot/nautobot/pull/8886",
+  "pre_fix_sha": "a25d4fcde00cf723e5500e1d73d95251f7011919",
+  "fix_sha": "3f5901cff3bb723c17a8949c56e7cf03fb20b3da",
+  "expected_exception": "TypeError",
+  "exception_message": "Object of type UUID is not JSON serializable",
+  "expected_cause": "The job's keyword arguments contain a UUID and are serialized with the standard JSON encoder, which cannot encode it.",
+  "expected_fix_locations": [
+    "nautobot/extras/utils.py:run_kubernetes_job_and_return_job_result",
+    "nautobot/extras/jobs_console_log.py:JobConsoleLogExecutor"
+  ],
+  "fix_in_traceback": true,
+  "source_paths": [
+    "nautobot"
+  ],
+  "index_exclude": [],
+  "realistic_lines": [
+    "from nautobot.core.celery.encoders import NautobotKombuJSONEncoder"
+  ]
+}

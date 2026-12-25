@@ -1,0 +1,22 @@
+Traceback (most recent call last):
+  File "/srv/zulip-venv-cache/91d4c5430487dabd51febcce463a8e3f8c67888e/zulip-py3-venv/lib/python3.10/site-packages/django/core/handlers/base.py", line 197, in _get_response
+    response = wrapped_callback(request, *callback_args, **callback_kwargs)
+  File "/srv/zulip-venv-cache/91d4c5430487dabd51febcce463a8e3f8c67888e/zulip-py3-venv/lib/python3.10/site-packages/django/views/decorators/csrf.py", line 56, in wrapper_view
+    return view_func(*args, **kwargs)
+  File "/home/user/deployments/2023-06-01-18-44-07/./zerver/lib/request.py", line 459, in _wrapped_req_func
+    return_value = req_func(request, *args, **kwargs)
+  File "/home/user/deployments/2023-06-01-18-44-07/./zerver/decorator.py", line 370, in _wrapped_func_arguments
+    raise err
+  File "/home/user/deployments/2023-06-01-18-44-07/./zerver/decorator.py", line 355, in _wrapped_func_arguments
+    return view_func(request, user_profile, *args, **kwargs)
+  File "/home/user/deployments/2023-06-01-18-44-07/./zerver/lib/request.py", line 459, in _wrapped_req_func
+    return_value = req_func(request, *args, **kwargs)
+  File "/home/user/deployments/2023-06-01-18-44-07/./zerver/webhooks/github/view.py", line 800, in api_github_webhook
+    body = body_function(helper)
+  File "/home/user/deployments/2023-06-01-18-44-07/./zerver/webhooks/github/view.py", line 504, in get_pull_request_review_body
+    message=payload["review"]["body"].tame(check_string),
+  File "/home/user/deployments/2023-06-01-18-44-07/./zerver/lib/validator.py", line 682, in tame
+    return validator(self.var_name, self.value)
+  File "/home/user/deployments/2023-06-01-18-44-07/./zerver/lib/validator.py", line 76, in check_string
+    raise ValidationError(_("{var_name} is not a string").format(var_name=var_name))
+django.core.exceptions.ValidationError: ["request['review']['body'] is not a string"]
