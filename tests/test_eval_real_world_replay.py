@@ -7,6 +7,7 @@ import contextlib
 import io
 import json
 import os
+import random
 import subprocess
 import sys
 import traceback
@@ -24,14 +25,14 @@ from evals.real_world.frames import (
     map_frames,
 )
 from evals.real_world.index import IndexBuildError, get_index, index_settings
-from evals.real_world.loader import RealWorldFixture
+from evals.real_world.loader import RealWorldFixture, diff_lines
 from evals.real_world.replay import build_exception, record_call, recorded_text
 from explain_errors.middleware import ExplainErrorsMiddleware
 from explain_errors.rag.indexer import MAX_CHUNK_CHARS
 from explain_errors.rag.retriever import build_query_text, extract_project_frames
 from explain_errors.rag.store import VectorStore
 from tests import test_eval_real_world
-from tests._eval_real_world_e2e_runner import fake_client
+from tests._eval_real_world_e2e_runner import JUDGE_KEY, fake_client
 from tests.test_eval_real_world import (
     DEBUG_PAGE_TRACEBACK,
     FIX_DIFF,
@@ -492,27 +493,46 @@ class RunTest(ReplayTestCase):
         )
 
     def write_fixture(self, **changes):
-        directory = self.fixtures_dir / FIXTURE["name"]
-        directory.mkdir()
         values = {**FIXTURE, "pre_fix_sha": self.sha, **changes}
+        directory = self.fixtures_dir / values["name"]
+        directory.mkdir()
         (directory / "fixture.json").write_text(json.dumps(values), encoding="utf-8")
         (directory / "traceback.txt").write_text(TRACEBACK, encoding="utf-8")
         (directory / "fix.diff").write_text(FIX_DIFF, encoding="utf-8")
 
-    def run_main(self, *options):
-        env = {**os.environ, "GIT_CONFIG_GLOBAL": str(self.gitconfig)}
-        env.pop("DJANGO_SETTINGS_MODULE", None)
+    def run_main(self, *options, **variables):
+        """Run it with the judge's variables set, changed by `variables`. Those
+        that are None are not set.
+        """
+        env = {
+            **os.environ,
+            "GIT_CONFIG_GLOBAL": str(self.gitconfig),
+            "EVAL_JUDGE_API_KEY": JUDGE_KEY,
+            "EVAL_JUDGE_MODEL": "judge-test-model",
+            "DJANGO_SETTINGS_MODULE": None,
+            **variables,
+        }
         return subprocess.run(
             [sys.executable, "-m", "tests._eval_real_world_e2e_runner", str(self.tmp), *options],
-            cwd=REPO_ROOT, env=env, timeout=180,
+            cwd=REPO_ROOT, env={k: v for k, v in env.items() if v is not None}, timeout=180,
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True,
         )
 
     def results(self):
         return list((self.tmp / "results").glob("*"))
 
+    def run_and_load(self, *options, **variables):
+        """The results file and the output of a run that succeeds."""
+        result = self.run_main(*options, **variables)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertFalse(self.trap.exists())
+        [path] = self.results()
+        self.assertRegex(path.name, r"^real-world-\d{8}T\d{6}Z\.json$")
+        return json.loads(path.read_text(encoding="utf-8")), result.stdout
+
     def test_no_fixtures(self):
-        result = self.run_main("--runs", "3")
+        # Nor any judge to ask.
+        result = self.run_main("--runs", "3", EVAL_JUDGE_API_KEY=None, EVAL_JUDGE_MODEL=None)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("No real-world fixtures", result.stdout)
         self.assertEqual(self.results(), [])
@@ -520,12 +540,10 @@ class RunTest(ReplayTestCase):
     @requires_sqlite_vec
     def test_the_results_file(self):
         self.write_fixture()
-        result = self.run_main("--runs", "2", "--fixture", FIXTURE["name"])
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertFalse(self.trap.exists())
-        [path] = self.results()
-        self.assertRegex(path.name, r"^real-world-\d{8}T\d{6}Z\.json$")
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data, output = self.run_and_load(
+            "--runs", "2", "--fixture", FIXTURE["name"], "--no-judge",
+            EVAL_JUDGE_API_KEY=None, EVAL_JUDGE_MODEL=None,
+        )
         self.assertEqual(data["fixture_set"], "real_world")
         self.assertRegex(data["git_sha"], "^[0-9a-f]{40}$")
         self.assertEqual(data["generator_model"], "gpt-6-luna")
@@ -551,6 +569,92 @@ class RunTest(ReplayTestCase):
             self.assertEqual(call["traceback"], TRACEBACK)
             self.assertEqual(bool(call.get("retrieval")), call["rag_enabled"])
 
+        self.assertLessEqual(set(data), {
+            "fixture_set", "timestamp", "git_sha", "generator_model", "embedding_model", "runs",
+            "fixtures", "calls",
+        })
+        self.assertEqual(json.loads((self.tmp / "judge_prompts.json").read_text()), [])
+        self.assertIn("Generation failures: 0 of 4 calls. Nothing was judged.", output)
+
+    @requires_sqlite_vec
+    def test_the_judgments(self):
+        self.write_fixture()
+        self.write_fixture(
+            name="acme_other_file", fix_in_traceback=False,
+            expected_fix_locations=["src/shop/models.py:Order"],
+        )
+        data, output = self.run_and_load("--runs", "2", "--seed", "7", "--judge-concurrency", "2")
+        self.assertEqual(data["fixture_set"], "real_world")
+        self.assertEqual(data["judge_model"], "judge-test-model")
+        self.assertEqual(data["seed"], 7)
+        self.assertEqual(data["timing"]["judge_concurrency"], 2)
+
+        rng = random.Random(7)
+        positions = [rng.random() < 0.5 for _ in range(4)]
+        self.assertEqual(
+            [
+                (j["fixture"], j["group"], j["run_index"], j["rag_on_is_a"], j["winner_side"])
+                for j in data["judgments"]
+            ],
+            [
+                (name, group, run_index, on_is_a, "rag_on" if on_is_a else "rag_off")
+                for (name, group, run_index), on_is_a in zip(
+                    [
+                        ("acme_no_orders", "fix_in_traceback", 0),
+                        ("acme_no_orders", "fix_in_traceback", 1),
+                        ("acme_other_file", "fix_outside_traceback", 0),
+                        ("acme_other_file", "fix_outside_traceback", 1),
+                    ],
+                    positions,
+                )
+            ],
+        )
+        tallies = data["tallies"]
+        self.assertEqual(
+            tallies["wins_by_group"]["overall"],
+            {"rag_on": sum(positions), "rag_off": 4 - sum(positions), "tie": 0},
+        )
+        self.assertEqual(tallies["generation"], {"failures": 0, "calls": 8})
+        self.assertEqual(tallies["retrieval"], {"failures": 0, "calls": 4})
+        self.assertEqual(tallies["overlap_split"]["unknown"], 0)
+        source = data["judge_sources"]["acme_no_orders"]
+        views = self.checkouts_dir / f"shop-{self.sha}" / "src/shop/views.py"
+        self.assertEqual(source["spans"], [[str(views), 1, 3]])
+
+        for line in (
+            "1 of 2 frames mapped to the source; recorded lines: 1 match it, 0 drifted",
+            "Retrieval failures: 0 of 4 RAG-on calls",
+            "generator: gpt-6-luna   judge: judge-test-model",
+            "PROVISIONAL: the judge is not yet calibrated",
+            f"Group overall: RAG-on {sum(positions)}, RAG-off {4 - sum(positions)}, tie 0  (of 4)",
+            "Group fix_outside_traceback no_overlap: comparisons=",
+            "(concurrency 2, 0 retries)",
+        ):
+            self.assertIn(line, output)
+        self.assertNotIn("Group A", output)
+
+        # No line of the fix, short ones included, reaches the judge.
+        prompts = json.loads((self.tmp / "judge_prompts.json").read_text(encoding="utf-8"))
+        self.assertEqual(len(prompts), 4)
+        added, _ = diff_lines(FIX_DIFF)
+        self.assertEqual(
+            added, {"if order is None:", "return render_empty_order_page(request)"}
+        )
+        for prompt in prompts:
+            self.assertIn("order = find_latest_order(request)", prompt)
+            for line in added:
+                self.assertNotIn(line, prompt)
+
+    @requires_sqlite_vec
+    def test_without_a_judge_nothing_is_paid_for(self):
+        self.write_fixture()
+        for variable in ("EVAL_JUDGE_API_KEY", "EVAL_JUDGE_MODEL"):
+            with self.subTest(variable):
+                result = self.run_main(**{variable: ""})
+                self.assertEqual(result.returncode, 1)
+                self.assertIn(f"{variable} is not set", result.stderr)
+                self.assertFalse(self.checkouts_dir.exists())
+
     @requires_sqlite_vec
     def test_a_leak_stops_the_run(self):
         self.write("src/shop/notes.txt", "return render_empty_order_page(request)")
@@ -561,11 +665,34 @@ class RunTest(ReplayTestCase):
         self.assertIn("LEAK src/shop/notes.txt:1: ", result.stderr)
         self.assertEqual(self.results(), [])
 
-    def test_an_unknown_fixture(self):
+    @requires_sqlite_vec
+    def test_a_leak_to_the_judge_alone_stops_the_run(self):
+        # The audit does not read this file, but it is a fix location.
+        self.write("src/shop/notes.html", "return render_empty_order_page(request)")
+        self.sha = self.commit()
+        self.write_fixture(
+            index_exclude=["src/shop/notes.html"],
+            expected_fix_locations=["src/shop/views.py:latest_order", "src/shop/notes.html"],
+        )
+        result = self.run_main()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(
+            "acme_no_orders: LEAK to the judge: return render_empty_order_page(request)",
+            result.stderr,
+        )
+        self.assertNotIn("indexing", result.stdout)
+        self.assertEqual(self.results(), [])
+
+    def test_options(self):
         self.write_fixture()
-        result = self.run_main("--fixture", "another")
-        self.assertEqual(result.returncode, 2)
-        self.assertIn("no fixture named another", result.stderr)
+        for options, message in (
+            (("--fixture", "another"), "no fixture named another"),
+            (("--judge-concurrency", "0"), "--judge-concurrency must be at least 1"),
+        ):
+            with self.subTest(options):
+                result = self.run_main(*options)
+                self.assertEqual(result.returncode, 2)
+                self.assertIn(message, result.stderr)
 
 
 if __name__ == "__main__":

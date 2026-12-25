@@ -1,17 +1,18 @@
 #!/usr/bin/env python
 """Explain the recorded tracebacks of the real-world fixtures, without and with
-RAG.
+RAG, and have the judge compare the two.
 
-    python evals/real_world/run.py --runs N [--fixture NAME]
+    python evals/real_world/run.py --runs N [--fixture NAME] [--no-judge]
 
-Costs money: it calls the embeddings and the chat API. How it works is in
-"Real-world fixtures" in evals/METHODOLOGY.md. It makes no judge call.
+Costs money: it calls the embeddings and the chat API, and the judge. How it
+works is in "Real-world fixtures" in evals/METHODOLOGY.md.
 """
 import argparse
 import datetime
 import json
 import os
 import sys
+import time
 from collections import namedtuple
 from importlib.util import find_spec
 from pathlib import Path
@@ -20,6 +21,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 if str(REPO_ROOT) not in sys.path:  # run as a script
     sys.path.insert(0, str(REPO_ROOT))
 
+from evals.judge import get_judge_client, get_judge_model  # noqa: E402
 from evals.real_world.audit import audit, fails, report  # noqa: E402
 from evals.real_world.fetch import CHECKOUTS_DIR, FetchError, fetch_source  # noqa: E402
 from evals.real_world.frames import (  # noqa: E402
@@ -28,9 +30,24 @@ from evals.real_world.frames import (  # noqa: E402
     drifted_lines,
     map_frames,
 )
+from evals.real_world.judging import (  # noqa: E402
+    GROUP_LABELS,
+    OVERALL,
+    JudgeSourceError,
+    judge_calls,
+    judge_segments,
+    tally,
+    tally_retrieval,
+)
 from evals.real_world.loader import FIXTURES_DIR, FixtureError, load_fixtures  # noqa: E402
 from evals.real_world.replay import build_exception, record_call  # noqa: E402
-from evals.run import RESULTS_DIR, _git_sha  # noqa: E402
+from evals.run import (  # noqa: E402
+    DEFAULT_JUDGE_CONCURRENCY,
+    RESULTS_DIR,
+    _git_sha,
+    judge_sources_record,
+    print_summary,
+)
 
 # One fixture with its source fetched and audited.
 Prepared = namedtuple("Prepared", ["fixture", "checkout", "mapped", "checks"])
@@ -136,9 +153,22 @@ def _parse_args(argv):
         "--allow-index-cost", action="store_true",
         help="build an index even if its estimated cost is above the cap",
     )
+    parser.add_argument(
+        "--no-judge", dest="judge", action="store_false",
+        help="only explain: no judge call, no tallies",
+    )
+    parser.add_argument(
+        "--judge-concurrency", type=int, default=DEFAULT_JUDGE_CONCURRENCY, metavar="N",
+        help=f"judge comparisons in flight at once (default {DEFAULT_JUDGE_CONCURRENCY})",
+    )
+    parser.add_argument(
+        "--seed", type=int, help="seed the draws of which explanation the judge sees first"
+    )
     args = parser.parse_args(argv)
     if args.runs < 1:
         parser.error("--runs must be at least 1")
+    if args.judge_concurrency < 1:
+        parser.error("--judge-concurrency must be at least 1")
     return parser, args
 
 
@@ -159,12 +189,54 @@ def _write_results(results, results_dir):
     return path
 
 
-def _print_summary(calls):
-    failed = sum(call["generation_failed"] for call in calls)
-    print(f"\n{len(calls)} calls, {failed} without an explanation")
-    ungrounded = sum(call["rag_enabled"] and call["retrieval"] is None for call in calls)
-    if ungrounded:
-        print(f"Retrieval failed in {ungrounded} RAG-on calls, which had the traceback alone")
+def judge(fixtures, calls, segments, args, generator_seconds):
+    """Have the judge compare the explanations. Returns what that adds to the
+    results.
+    """
+    print(f"Judging (concurrency {args.judge_concurrency})...")
+    start = time.perf_counter()
+    source_texts, judgments = judge_calls(
+        fixtures, calls, segments, args.judge_concurrency, args.seed
+    )
+    return {
+        "judge_model": get_judge_model(),
+        "seed": args.seed,
+        "timing": {
+            "generator_seconds": generator_seconds,
+            "judge_seconds": time.perf_counter() - start,
+            "judge_concurrency": args.judge_concurrency,
+        },
+        "judge_sources": judge_sources_record(source_texts, segments),
+        "tallies": tally(judgments, calls),
+        "judgments": judgments,
+    }
+
+
+def _print_results(fixtures, results):
+    calls = results["calls"]
+    print("\nReal-world fixtures. Do not merge these numbers with the synthetic set's.")
+    for name, record in results["fixtures"].items():
+        frames, drift = record["frames"], record["line_drift"]
+        print(
+            f"  {name}: {frames['mapped']} of {frames['total']} frames mapped to the source; "
+            f"recorded lines: {drift['matches']} match it, {len(drift['mismatches'])} drifted"
+        )
+    retrieval = tally_retrieval(calls)
+    print(
+        f"Retrieval failures: {retrieval['failures']} of {retrieval['calls']} RAG-on calls, "
+        "which had the traceback alone"
+    )
+    if "judgments" not in results:
+        failed = sum(call["generation_failed"] for call in calls)
+        print(f"Generation failures: {failed} of {len(calls)} calls. Nothing was judged.")
+        return
+    tallies = results["tallies"]
+    print_summary(
+        fixtures, calls, results["judgments"],
+        results["generator_model"], results["judge_model"], results["timing"],
+        group_labels={**GROUP_LABELS, OVERALL: OVERALL},
+        tallied=tallies, split=tallies["overlap_split"],
+    )
 
 
 def main(
@@ -188,23 +260,33 @@ def main(
 
     if find_spec("sqlite_vec") is None:
         sys.exit("sqlite-vec is not installed. Run: pip install -e '.[rag]'")
-    try:
-        middleware = ExplainErrorsMiddleware(get_response=None)
-    except ValueError as exc:  # no API key
-        sys.exit(str(exc))
     # Everything that can stop the run comes before the first explanation.
     try:
+        middleware = ExplainErrorsMiddleware(get_response=None)
+        if args.judge:
+            get_judge_client()
+            get_judge_model()
+    except ValueError as exc:  # no API key, or no judge model
+        sys.exit(str(exc))
+    try:
         prepared = [prepare(fixture, checkouts_dir) for fixture in fixtures]
+        segments = {
+            fixture.name: judge_segments(fixture, checkout, mapped)
+            for fixture, checkout, mapped, _ in prepared
+            if args.judge
+        }
         indexes = [
             get_index(fixture, checkout, args.allow_index_cost)
             for fixture, checkout, _, _ in prepared
         ]
-    except (FetchError, IndexBuildError) as exc:
+    except (FetchError, JudgeSourceError, IndexBuildError) as exc:
         sys.exit(str(exc))
 
+    start = time.perf_counter()
     calls = []
     for one, index in zip(prepared, indexes):
         calls += replay(middleware, one, index, args.runs)
+    generator_seconds = time.perf_counter() - start
 
     now = datetime.datetime.now(datetime.timezone.utc)
     results = {
@@ -220,9 +302,12 @@ def main(
         },
         "calls": calls,
     }
+    if args.judge:
+        results.update(judge(fixtures, calls, segments, args, generator_seconds))
+
     out_path = _write_results(results, results_dir)
-    _print_summary(calls)
-    print(f"Wrote {out_path}")
+    _print_results(fixtures, results)
+    print(f"\nWrote {out_path}")
     return out_path
 
 
