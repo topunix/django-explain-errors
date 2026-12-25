@@ -307,6 +307,20 @@ which runs the patched apps, has no secret and leaves no token in its checkout.
 The report is on the run page, and the files are in the
 `fix-validity-patches` and `fix-validity-results` artifacts, kept 90 days.
 
+## Auditing real-world fixtures
+
+`evals/real_world/` stores fixtures drawn from public projects. It is empty so
+far. Before one is accepted, check that the source it is replayed against does
+not give away the fix:
+
+```bash
+python evals/real_world/audit.py NAME
+```
+
+It downloads the project's source at a pinned commit, reads it without running
+it, and calls no model. The format, the eligibility rules and what to do about
+a finding are in "Real-world fixtures" in METHODOLOGY.md.
+
 ## Reading the summary
 
 Read the win counts **per group**, not just the aggregate. The aggregate
@@ -725,5 +739,7 @@ proof.
 - `oracles.py`, `oracle_fixes.py`, `oracle_runner.py`: one pass condition per
   fixture, the hand-written fixes that test it, and the code that runs it on a
   patched copy of the fixture app. See METHODOLOGY.md.
+- `real_world/`: see "Auditing real-world fixtures" above. Its `checkouts/` is
+  git-ignored.
 - `METHODOLOGY.md`: methodology history and fixed harness bugs.
 - `results/`: git-ignored. One JSON file per run.
