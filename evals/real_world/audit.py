@@ -133,13 +133,7 @@ def _scan(fixture, checkout):
     leaks = sorted(
         line for line in added if len(line) >= MIN_LEAK_LENGTH and re.search(r"\w", line)
     )
-    numbers = "|".join(url.rpartition("/")[2] for url in (fixture.issue_url, fixture.fix_url))
-    # "#123", "GH-123", "issue 123", ".../pull/123"
-    reference = re.compile(
-        r"(?:#|(?<![a-z])(?:gh|issues?|pull|pr|bug|ticket)[\s_:#/-]*)"
-        rf"(?:{numbers})(?![a-z0-9])",
-        re.IGNORECASE,
-    )
+    reference = _reference_pattern(fixture)
     for path in source_files(fixture, checkout):
         text = (checkout / path).read_text(encoding="utf-8", errors="ignore")
         for number, line in enumerate(text.split("\n"), 1):
@@ -150,11 +144,29 @@ def _scan(fixture, checkout):
                 for leak in leaks:
                     if leak in line:
                         yield Finding("LEAK", where, f"has a line the fix adds: {leak[:200]}")
-            # Seven digits is git's own shortest abbreviation.
-            if any(fixture.fix_sha.startswith(h) for h in re.findall(r"\b[0-9a-f]{7,40}\b", line)):
+            if _has_hash(line, fixture.fix_sha):
                 yield Finding("LEAK", where, f"has the fix commit's hash: {line.strip()[:200]}")
             if reference.search(line):
                 yield Finding("HINT", where, f"refers to the issue or fix: {line.strip()[:200]}")
+
+
+def _reference_pattern(fixture):
+    """Matches "#123", "GH-123", "issue 123" and ".../pull/123", for the number
+    of the issue or the fix.
+    """
+    numbers = "|".join(url.rpartition("/")[2] for url in (fixture.issue_url, fixture.fix_url))
+    return re.compile(
+        r"(?:#|(?<![a-z])(?:gh|issues?|pull|pr|bug|ticket)[\s_:#/-]*)"
+        rf"(?:{numbers})(?![a-z0-9])",
+        re.IGNORECASE,
+    )
+
+
+def _has_hash(line, sha):
+    """Whether `line` has `sha`, or at least its first seven digits, which is
+    git's own shortest abbreviation.
+    """
+    return any(sha.startswith(digits) for digits in re.findall(r"\b[0-9a-f]{7,40}\b", line))
 
 
 def main(argv=None, fixtures_dir=FIXTURES_DIR, checkouts_dir=CHECKOUTS_DIR):

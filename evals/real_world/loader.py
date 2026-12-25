@@ -66,13 +66,17 @@ def load_fixture(directory):
     for field, filename in _FILES.items():
         values[field] = _read_text(directory, filename)
     fixture = RealWorldFixture(**values)
-    problems = [
-        f"{directory.name}: {field}: {problem}"
-        for field, problem in _problems(fixture, directory.name)
-    ]
+    problems = list(_problems(fixture, directory.name))
     if problems:
-        raise FixtureError("\n".join(problems))
+        raise _error(directory, *problems)
     return fixture
+
+
+def _error(directory, *problems):
+    """A FixtureError for one or more (field, problem) pairs."""
+    return FixtureError(
+        "\n".join(f"{directory.name}: {field}: {problem}" for field, problem in problems)
+    )
 
 
 def _read_text(directory, filename):
@@ -80,35 +84,35 @@ def _read_text(directory, filename):
         # Bytes, because the line endings in a diff have to match the source's.
         return (directory / filename).read_bytes().decode("utf-8")
     except FileNotFoundError:
-        raise FixtureError(f"{directory.name}: {filename}: missing") from None
+        raise _error(directory, (filename, "missing")) from None
     except UnicodeDecodeError as exc:
-        raise FixtureError(f"{directory.name}: {filename}: {exc}") from None
+        raise _error(directory, (filename, exc)) from None
 
 
 def _read_json(directory):
     """fixture.json as keyword arguments, with every field there and of the
     right type.
     """
-    where = f"{directory.name}: fixture.json"
     try:
         values = json.loads(_read_text(directory, "fixture.json"))
     except json.JSONDecodeError as exc:
-        raise FixtureError(f"{where}: {exc}") from None
+        raise _error(directory, ("fixture.json", exc)) from None
     if not isinstance(values, dict):
-        raise FixtureError(f"{where}: not an object")
+        raise _error(directory, ("fixture.json", "not an object"))
     if values.keys() != _JSON_FIELDS.keys():
         differing = ", ".join(sorted(values.keys() ^ _JSON_FIELDS.keys()))
-        raise FixtureError(f"{where}: missing or unknown fields: {differing}")
+        problem = f"missing or unknown fields: {differing}"
+        raise _error(directory, ("fixture.json", problem))
     for field, kind in _JSON_FIELDS.items():
         value = values[field]
         if kind is tuple:
             if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
-                raise FixtureError(f"{directory.name}: {field}: not a list of strings")
+                raise _error(directory, (field, "not a list of strings"))
             values[field] = tuple(value)
         elif not isinstance(value, kind):
-            raise FixtureError(f"{directory.name}: {field}: not a {kind.__name__}")
+            raise _error(directory, (field, f"not a {kind.__name__}"))
         elif value == "":
-            raise FixtureError(f"{directory.name}: {field}: empty")
+            raise _error(directory, (field, "empty"))
     return values
 
 

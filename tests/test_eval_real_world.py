@@ -585,8 +585,8 @@ class AuditTest(SourceRepositoryTestCase):
         self.assertEqual(self.audit(fix_diff=diff), [])
 
     def test_a_diff_that_does_not_apply_fails(self):
-        diff = FIX_DIFF.replace("find_latest_order", "find_first_order")
-        for diff in (diff, ""):
+        wrong_context = FIX_DIFF.replace("find_latest_order", "find_first_order")
+        for diff in (wrong_context, ""):
             with self.subTest(diff[:10]):
                 self.assertEqual(self.audit(fix_diff=diff), [("INVALID", "fix.diff")])
 
