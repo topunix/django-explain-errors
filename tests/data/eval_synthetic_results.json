@@ -1,0 +1,560 @@
+{
+  "timestamp": "20260102T030405Z",
+  "git_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "generator_model": "gpt-6-luna",
+  "judge_model": "anthropic/claude-sonnet-5",
+  "runs": 2,
+  "seed": 7,
+  "timing": {
+    "generator_seconds": 1.0,
+    "judge_seconds": 1.0,
+    "judge_concurrency": 1
+  },
+  "judge_retries_total": 5,
+  "judge_sources": {
+    "none_attribute": {
+      "sha256": "0d575bc148357c8570af3d3bb99046bc2ab7c02079dccfe82f629820c3af87cd",
+      "text": "### blog/none_attribute.py (f)\n```\ndef f():\n    pass\n```",
+      "spans": [
+        [
+          "/app/none_attribute.py",
+          1,
+          2
+        ]
+      ]
+    },
+    "bad_lookup": {
+      "sha256": "63a1684ce8d400aac328527f9d8f76cb473cc0a3bd3c103089ea1ea25fe71192",
+      "text": "### blog/bad_lookup.py (f)\n```\ndef f():\n    pass\n```",
+      "spans": [
+        [
+          "/app/bad_lookup.py",
+          1,
+          2
+        ]
+      ]
+    },
+    "template_typo": {
+      "sha256": "65a319bb4ef527bae7b2f0423d69b4710ab617e24cdc25f0626f2168da8e4854",
+      "text": "### blog/template_typo.py (f)\n```\ndef f():\n    pass\n```",
+      "spans": [
+        [
+          "/app/template_typo.py",
+          1,
+          2
+        ]
+      ]
+    }
+  },
+  "overlap_split": {
+    "by_group": {
+      "A": {
+        "overlap": {
+          "comparisons": 1,
+          "wins": {
+            "rag_on": 1,
+            "rag_off": 0,
+            "tie": 0
+          },
+          "no_fabrication": {
+            "rag_on": 1,
+            "rag_off": 0
+          },
+          "points_to_fix_location": {
+            "rag_on": 1,
+            "rag_off": 0
+          }
+        },
+        "no_overlap": {
+          "comparisons": 1,
+          "wins": {
+            "rag_on": 0,
+            "rag_off": 1,
+            "tie": 0
+          },
+          "no_fabrication": {
+            "rag_on": 1,
+            "rag_off": 0
+          },
+          "points_to_fix_location": {
+            "rag_on": 1,
+            "rag_off": 0
+          }
+        }
+      },
+      "B": {
+        "overlap": {
+          "comparisons": 1,
+          "wins": {
+            "rag_on": 0,
+            "rag_off": 0,
+            "tie": 1
+          },
+          "no_fabrication": {
+            "rag_on": 1,
+            "rag_off": 0
+          },
+          "points_to_fix_location": {
+            "rag_on": 1,
+            "rag_off": 0
+          }
+        },
+        "no_overlap": {
+          "comparisons": 0,
+          "wins": {
+            "rag_on": 0,
+            "rag_off": 0,
+            "tie": 0
+          },
+          "no_fabrication": {
+            "rag_on": 0,
+            "rag_off": 0
+          },
+          "points_to_fix_location": {
+            "rag_on": 0,
+            "rag_off": 0
+          }
+        }
+      }
+    },
+    "unknown": 1
+  },
+  "calls": [
+    {
+      "fixture": "none_attribute",
+      "group": "A",
+      "rag_enabled": false,
+      "run_index": 0,
+      "explanation": "none_attribute 0",
+      "traceback": "Traceback",
+      "latency_seconds": 1.5,
+      "prompt_tokens": 100,
+      "completion_tokens": 20,
+      "status_code": 500,
+      "generation_failed": false,
+      "generation_error": null
+    },
+    {
+      "fixture": "none_attribute",
+      "group": "A",
+      "rag_enabled": false,
+      "run_index": 1,
+      "explanation": "none_attribute 1",
+      "traceback": "Traceback",
+      "latency_seconds": 2.5,
+      "prompt_tokens": 100,
+      "completion_tokens": 20,
+      "status_code": 500,
+      "generation_failed": false,
+      "generation_error": null
+    },
+    {
+      "fixture": "bad_lookup",
+      "group": "A",
+      "rag_enabled": false,
+      "run_index": 0,
+      "explanation": "bad_lookup 0",
+      "traceback": "Traceback",
+      "latency_seconds": 1.5,
+      "prompt_tokens": 100,
+      "completion_tokens": 20,
+      "status_code": 500,
+      "generation_failed": false,
+      "generation_error": null
+    },
+    {
+      "fixture": "bad_lookup",
+      "group": "A",
+      "rag_enabled": false,
+      "run_index": 1,
+      "explanation": "bad_lookup 1",
+      "traceback": "Traceback",
+      "latency_seconds": 2.5,
+      "prompt_tokens": 100,
+      "completion_tokens": 20,
+      "status_code": 500,
+      "generation_failed": false,
+      "generation_error": null
+    },
+    {
+      "fixture": "template_typo",
+      "group": "B",
+      "rag_enabled": false,
+      "run_index": 0,
+      "explanation": "template_typo 0",
+      "traceback": "Traceback",
+      "latency_seconds": 1.5,
+      "prompt_tokens": 100,
+      "completion_tokens": 20,
+      "status_code": 500,
+      "generation_failed": false,
+      "generation_error": null
+    },
+    {
+      "fixture": "template_typo",
+      "group": "B",
+      "rag_enabled": false,
+      "run_index": 1,
+      "explanation": "template_typo 1",
+      "traceback": "Traceback",
+      "latency_seconds": 2.5,
+      "prompt_tokens": 100,
+      "completion_tokens": 20,
+      "status_code": 500,
+      "generation_failed": false,
+      "generation_error": null
+    },
+    {
+      "fixture": "none_attribute",
+      "group": "A",
+      "rag_enabled": true,
+      "run_index": 0,
+      "explanation": "none_attribute 0",
+      "traceback": "Traceback",
+      "latency_seconds": 2.5,
+      "prompt_tokens": 100,
+      "completion_tokens": 20,
+      "status_code": 500,
+      "generation_failed": false,
+      "generation_error": null,
+      "retrieval": {
+        "top_k": 1,
+        "candidates": [
+          {
+            "file_path": "/app/none_attribute.py",
+            "start_line": 2,
+            "end_line": 11,
+            "rank": 1,
+            "survived_cut": true,
+            "returned": true
+          }
+        ]
+      }
+    },
+    {
+      "fixture": "none_attribute",
+      "group": "A",
+      "rag_enabled": true,
+      "run_index": 1,
+      "explanation": null,
+      "traceback": "Traceback",
+      "latency_seconds": 3.5,
+      "prompt_tokens": 100,
+      "completion_tokens": 20,
+      "status_code": 500,
+      "generation_failed": true,
+      "generation_error": "no luck",
+      "retrieval": {
+        "top_k": 1,
+        "candidates": [
+          {
+            "file_path": "/app/none_attribute.py",
+            "start_line": 2,
+            "end_line": 11,
+            "rank": 1,
+            "survived_cut": true,
+            "returned": true
+          }
+        ]
+      }
+    },
+    {
+      "fixture": "bad_lookup",
+      "group": "A",
+      "rag_enabled": true,
+      "run_index": 0,
+      "explanation": "bad_lookup 0",
+      "traceback": "Traceback",
+      "latency_seconds": 2.5,
+      "prompt_tokens": 100,
+      "completion_tokens": 20,
+      "status_code": 500,
+      "generation_failed": false,
+      "generation_error": null,
+      "retrieval": {
+        "top_k": 1,
+        "candidates": [
+          {
+            "file_path": "/app/bad_lookup.py",
+            "start_line": 50,
+            "end_line": 59,
+            "rank": 1,
+            "survived_cut": true,
+            "returned": true
+          }
+        ]
+      }
+    },
+    {
+      "fixture": "bad_lookup",
+      "group": "A",
+      "rag_enabled": true,
+      "run_index": 1,
+      "explanation": "bad_lookup 1",
+      "traceback": "Traceback",
+      "latency_seconds": 3.5,
+      "prompt_tokens": 100,
+      "completion_tokens": 20,
+      "status_code": 500,
+      "generation_failed": false,
+      "generation_error": null,
+      "retrieval": {
+        "top_k": 1,
+        "candidates": [
+          {
+            "file_path": "/app/bad_lookup.py",
+            "start_line": 50,
+            "end_line": 59,
+            "rank": 1,
+            "survived_cut": true,
+            "returned": true
+          }
+        ]
+      }
+    },
+    {
+      "fixture": "template_typo",
+      "group": "B",
+      "rag_enabled": true,
+      "run_index": 0,
+      "explanation": "template_typo 0",
+      "traceback": "Traceback",
+      "latency_seconds": 2.5,
+      "prompt_tokens": 100,
+      "completion_tokens": 20,
+      "status_code": 500,
+      "generation_failed": false,
+      "generation_error": null,
+      "retrieval": {
+        "top_k": 1,
+        "candidates": [
+          {
+            "file_path": "/app/template_typo.py",
+            "start_line": 2,
+            "end_line": 11,
+            "rank": 1,
+            "survived_cut": true,
+            "returned": true
+          }
+        ]
+      }
+    },
+    {
+      "fixture": "template_typo",
+      "group": "B",
+      "rag_enabled": true,
+      "run_index": 1,
+      "explanation": "template_typo 1",
+      "traceback": "Traceback",
+      "latency_seconds": 3.5,
+      "prompt_tokens": 100,
+      "completion_tokens": 20,
+      "status_code": 500,
+      "generation_failed": false,
+      "generation_error": null,
+      "retrieval": null
+    }
+  ],
+  "judgments": [
+    {
+      "fixture": "none_attribute",
+      "group": "A",
+      "judge_failure": false,
+      "error": null,
+      "rag_on_is_a": true,
+      "prompt_tokens": 1000,
+      "completion_tokens": 200,
+      "retries": 1,
+      "winner_side": "rag_on",
+      "a": {
+        "claims": [
+          {
+            "claim": "f is in the app",
+            "status": "verified"
+          },
+          {
+            "claim": "f is in the app",
+            "status": "verified"
+          }
+        ],
+        "identifies_cause": true,
+        "points_to_fix_location": true,
+        "fix_would_work": true,
+        "written_for_learner": true,
+        "no_fabrication": true
+      },
+      "b": {
+        "claims": [
+          {
+            "claim": "f is in the app",
+            "status": "verified"
+          }
+        ],
+        "identifies_cause": true,
+        "points_to_fix_location": false,
+        "fix_would_work": false,
+        "written_for_learner": false,
+        "no_fabrication": false
+      },
+      "run_index": 0,
+      "overlap": "overlap"
+    },
+    {
+      "fixture": "none_attribute",
+      "group": "A",
+      "run_index": 1,
+      "rag_on_is_a": true,
+      "judge_failure": false,
+      "judgment_skipped": true,
+      "generation_failed_sides": [
+        "rag_on"
+      ],
+      "retries": 0,
+      "overlap": "overlap"
+    },
+    {
+      "fixture": "bad_lookup",
+      "group": "A",
+      "judge_failure": false,
+      "error": null,
+      "rag_on_is_a": false,
+      "prompt_tokens": 1000,
+      "completion_tokens": 200,
+      "retries": 1,
+      "winner_side": "rag_off",
+      "a": {
+        "claims": [
+          {
+            "claim": "f is in the app",
+            "status": "verified"
+          }
+        ],
+        "identifies_cause": true,
+        "points_to_fix_location": false,
+        "fix_would_work": false,
+        "written_for_learner": false,
+        "no_fabrication": false
+      },
+      "b": {
+        "claims": [
+          {
+            "claim": "f is in the app",
+            "status": "verified"
+          },
+          {
+            "claim": "f is in the app",
+            "status": "verified"
+          }
+        ],
+        "identifies_cause": true,
+        "points_to_fix_location": true,
+        "fix_would_work": true,
+        "written_for_learner": true,
+        "no_fabrication": true
+      },
+      "run_index": 0,
+      "overlap": "no_overlap"
+    },
+    {
+      "fixture": "bad_lookup",
+      "group": "A",
+      "judge_failure": true,
+      "error": "not JSON",
+      "rag_on_is_a": true,
+      "prompt_tokens": 1000,
+      "completion_tokens": 200,
+      "retries": 1,
+      "winner_side": null,
+      "a": null,
+      "b": null,
+      "run_index": 1,
+      "overlap": "no_overlap"
+    },
+    {
+      "fixture": "template_typo",
+      "group": "B",
+      "judge_failure": false,
+      "error": null,
+      "rag_on_is_a": false,
+      "prompt_tokens": 1000,
+      "completion_tokens": 200,
+      "retries": 1,
+      "winner_side": "tie",
+      "a": {
+        "claims": [
+          {
+            "claim": "f is in the app",
+            "status": "verified"
+          }
+        ],
+        "identifies_cause": true,
+        "points_to_fix_location": false,
+        "fix_would_work": false,
+        "written_for_learner": false,
+        "no_fabrication": false
+      },
+      "b": {
+        "claims": [
+          {
+            "claim": "f is in the app",
+            "status": "verified"
+          },
+          {
+            "claim": "f is in the app",
+            "status": "verified"
+          }
+        ],
+        "identifies_cause": true,
+        "points_to_fix_location": true,
+        "fix_would_work": true,
+        "written_for_learner": true,
+        "no_fabrication": true
+      },
+      "run_index": 0,
+      "overlap": "overlap"
+    },
+    {
+      "fixture": "template_typo",
+      "group": "B",
+      "judge_failure": false,
+      "error": null,
+      "rag_on_is_a": true,
+      "prompt_tokens": 1000,
+      "completion_tokens": 200,
+      "retries": 1,
+      "winner_side": "rag_on",
+      "a": {
+        "claims": [
+          {
+            "claim": "f is in the app",
+            "status": "verified"
+          },
+          {
+            "claim": "f is in the app",
+            "status": "verified"
+          }
+        ],
+        "identifies_cause": true,
+        "points_to_fix_location": true,
+        "fix_would_work": true,
+        "written_for_learner": true,
+        "no_fabrication": true
+      },
+      "b": {
+        "claims": [
+          {
+            "claim": "f is in the app",
+            "status": "verified"
+          }
+        ],
+        "identifies_cause": true,
+        "points_to_fix_location": false,
+        "fix_would_work": false,
+        "written_for_learner": false,
+        "no_fabrication": false
+      },
+      "run_index": 1,
+      "overlap": "unknown"
+    }
+  ]
+}
