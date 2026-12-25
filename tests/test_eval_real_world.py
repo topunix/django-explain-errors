@@ -297,6 +297,14 @@ class LoaderTest(unittest.TestCase):
         groups = {fixture.fix_in_traceback for fixture in load_fixtures()}
         self.assertEqual(groups, {True, False})
 
+    def test_every_real_fixture_project_has_a_third_party_section(self):
+        notices = (FIXTURES_DIR.parent / "THIRD_PARTY.md").read_text(encoding="utf-8")
+        _, *sections = notices.split("\n## ")
+        lines = {line for section in sections for line in section.splitlines()}
+        for fixture in load_fixtures():
+            with self.subTest(fixture.name):
+                self.assertIn(f"- URL: {fixture.repo_url}", lines)
+
     def test_every_real_fixture_is_valid(self):
         directories = sorted(path.name for path in FIXTURES_DIR.iterdir() if path.is_dir())
         self.assertEqual([fixture.name for fixture in load_fixtures()], directories)
