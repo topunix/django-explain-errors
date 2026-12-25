@@ -4,6 +4,8 @@
 No network: every fixture and every source repository here is made up and
 created in a temporary directory.
 """
+import contextlib
+import io
 import json
 import os
 import subprocess
@@ -13,8 +15,14 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from evals.real_world import audit
 from evals.real_world.fetch import CHECKOUTS_DIR, FetchError, fetch_source
-from evals.real_world.loader import FIXTURES_DIR, FixtureError, load_fixtures
+from evals.real_world.loader import (
+    FIXTURES_DIR,
+    FixtureError,
+    RealWorldFixture,
+    load_fixtures,
+)
 from evals.real_world.tracebacks import names_file
 
 TRACEBACK = """\
@@ -378,3 +386,156 @@ class FetchTest(SourceRepositoryTestCase):
         self.assertNotIn(FIXTURES_DIR, [CHECKOUTS_DIR, *CHECKOUTS_DIR.parents])
         gitignore = (Path(__file__).resolve().parent.parent / ".gitignore").read_text(encoding="utf-8")
         self.assertIn("evals/real_world/checkouts/", gitignore.splitlines())
+
+
+class AuditTest(SourceRepositoryTestCase):
+
+    LEAK = "# return render_empty_order_page(request)\n"
+    HINT = "# See https://github.com/acme/shop/issues/4321\n"
+
+    def fixture(self, **changes):
+        values = {**FIXTURE, "traceback": TRACEBACK, "fix_diff": FIX_DIFF, **changes}
+        return RealWorldFixture(**{**values, "repo_url": self.repo_url})
+
+    def audit(self, **changes):
+        """The (kind, where) of each finding, with everything in the source
+        repository committed.
+        """
+        self.git("add", "--all")
+        self.git("commit", "--quiet", "--allow-empty", "--message=x")
+        checkout = self.fetch(self.git("rev-parse", "HEAD"))
+        return [finding[:2] for finding in audit.audit(self.fixture(**changes), checkout)]
+
+    def test_a_clean_source(self):
+        self.assertEqual(self.audit(), [])
+
+    def test_a_planted_fix_line_is_a_leak(self):
+        self.write("src/shop/notes.txt", "one\n" + self.LEAK)
+        self.assertEqual(self.audit(), [("LEAK", "src/shop/notes.txt:2")])
+
+    def test_the_fix_commits_hash_is_a_leak(self):
+        self.write("src/shop/a.txt", "backport of bbbbbbb\nnot this: bbbbbb bbbbbbbc\n")
+        self.write("src/shop/b.txt", "b" * 40)
+        self.assertEqual(
+            self.audit(), [("LEAK", "src/shop/a.txt:1"), ("LEAK", "src/shop/b.txt:1")]
+        )
+
+    def test_a_reference_to_the_issue_or_fix_is_a_hint(self):
+        references = (
+            "#4321", "GH-4330", "issue 4321", "test_issue_4321_empty", "bug #4321",
+            "https://github.com/acme/shop/pull/4330", "https://github.com/acme/shop/issues/4321#x",
+        )
+        self.write("src/shop/hints.txt", "\n".join(references))
+        self.assertEqual(
+            self.audit(),
+            [("HINT", f"src/shop/hints.txt:{n}") for n in range(1, len(references) + 1)],
+        )
+
+    def test_other_numbers_are_not_hints(self):
+        self.write("src/shop/a.txt", "#43210\n#14321\nport 4321\n#4321ab\nexpr4321\n")
+        self.assertEqual(self.audit(), [])
+
+    def test_index_exclude_silences_both(self):
+        self.write("src/shop/docs/notes.txt", self.LEAK + self.HINT)
+        self.assertEqual([kind for kind, _ in self.audit()], ["LEAK", "HINT"])
+        for pattern in ("src/shop/docs/notes.txt", "src/shop/docs/*", "*.txt"):
+            with self.subTest(pattern):
+                self.assertEqual(self.audit(index_exclude=(pattern,)), [])
+
+    def test_only_source_paths_are_scanned(self):
+        self.write("docs/notes.txt", self.LEAK)
+        self.assertEqual(self.audit(), [])
+        self.assertEqual(self.audit(source_paths=(".",)), [("LEAK", "docs/notes.txt:1")])
+
+    def test_short_and_bracket_only_lines_are_ignored(self):
+        diff = FIX_DIFF.replace("if order is None:", ")" * 30).replace(
+            "return render_empty_order_page(request)", "return None"
+        )
+        self.write("src/shop/a.py", ")" * 30 + "\nreturn None\n")
+        self.assertEqual(self.audit(fix_diff=diff), [])
+
+    def test_code_the_fix_only_indents_is_not_a_leak(self):
+        self.write("src/shop/views.py", VIEWS.replace("title", "customer.full_name"))
+        diff = """\
+--- a/src/shop/views.py
++++ b/src/shop/views.py
+@@ -1,3 +1,4 @@
+ def latest_order(request):
+     order = find_latest_order(request)
+-    return order.customer.full_name
++    if order:
++        return order.customer.full_name
+"""
+        self.assertEqual(self.audit(fix_diff=diff), [])
+
+    def test_a_diff_that_does_not_apply_fails(self):
+        diff = FIX_DIFF.replace("find_latest_order", "find_first_order")
+        for diff in (diff, ""):
+            with self.subTest(diff[:10]):
+                self.assertEqual(self.audit(fix_diff=diff), [("INVALID", "fix.diff")])
+
+    def test_fix_locations(self):
+        self.write("src/shop/models.py", "class Order:\n    def total(self):\n        pass\n")
+        self.write("src/shop/a.html", "")
+        models = "src/shop/models.py"
+        for location in (models, f"{models}:Order", f"{models}:total", f"{models}:Order.total",
+                         "src/shop/a.html"):
+            with self.subTest(location):
+                self.assertEqual(self.audit(expected_fix_locations=(location,)), [])
+        for location in ("src/shop/gone.py", "src/shop", f"{models}:tot", f"{models}:total.Order",
+                         "src/shop/a.html:block"):
+            with self.subTest(location):
+                self.assertEqual(
+                    self.audit(expected_fix_locations=(location,)),
+                    [("INVALID", "expected_fix_locations")],
+                )
+
+    def test_diff_lines(self):
+        diff = """\
+--- a/one.txt
++++ b/one.txt
+@@ -1 +1,2 @@
+--- old
++++ new
++second
+\\ No newline at end of file
+--- a/two.txt
++++ b/two.txt
+@@ -4,2 +4,0 @@ context
+-third
+
+"""
+        self.assertEqual(audit.diff_lines(diff), ({"++ new", "second"}, {"-- old", "third"}))
+
+    def test_a_missing_source_path_fails(self):
+        self.assertEqual(self.audit(source_paths=("src/shpo",)), [("INVALID", "source_paths")])
+
+    def run_main(self, **changes):
+        """main()'s exit code and output. The loader only accepts GitHub URLs,
+        so it is replaced.
+        """
+        output = io.StringIO()
+        with patch.object(audit, "load_fixture", return_value=self.fixture(**changes)), \
+                contextlib.redirect_stdout(output):
+            code = audit.main(["acme_no_orders"], checkouts_dir=self.checkouts_dir)
+        return code, output.getvalue()
+
+    def test_exit_codes(self):
+        self.assertEqual(self.run_main(pre_fix_sha=self.sha)[0], 0)
+        self.write("src/shop/hint.txt", self.HINT)
+        code, output = self.run_main(pre_fix_sha=self.commit())
+        self.assertEqual(code, 0)
+        self.assertIn("HINT src/shop/hint.txt:1: ", output)
+        self.write("src/shop/leak.txt", self.LEAK)
+        code, output = self.run_main(pre_fix_sha=self.commit())
+        self.assertEqual(code, 1)
+        self.assertIn("LEAK src/shop/leak.txt:1: ", output)
+        self.assertEqual(self.run_main(pre_fix_sha=self.sha, fix_diff="")[0], 1)
+
+    def test_run_as_a_script(self):
+        result = subprocess.run(
+            [sys.executable, audit.__file__, "no_such_fixture"],
+            cwd=self.tmp, stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True,
+        )
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stderr.strip(), "no_such_fixture: fixture.json: missing")
