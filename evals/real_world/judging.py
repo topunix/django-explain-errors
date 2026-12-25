@@ -7,6 +7,7 @@ synthetic harness. What the judge sees and does not see is described in
 """
 import ast
 from collections import namedtuple
+from itertools import chain
 
 from evals.real_world.audit import definitions_named, fix_line_finder
 from evals.real_world.frames import innermost_frame
@@ -67,8 +68,9 @@ def judge_segments(fixture, checkout, mapped):
     fix adds. The audit does not see to that: it reads what is indexed, and a fix
     location or a frame can be in a file that is not.
     """
-    spans = dict.fromkeys(_fix_location_spans(fixture, checkout))
-    spans.update(dict.fromkeys(_innermost_frame_span(mapped, checkout)))
+    spans = chain(
+        _fix_location_spans(fixture, checkout), _innermost_frame_span(mapped, checkout)
+    )
     texts = {span: _source(checkout, *span) for span in spans}
     whole = [span for span, text in texts.items() if len(text) <= MAX_SEGMENT_CHARS]
     segments = [
@@ -148,8 +150,8 @@ def _cut(text):
     """`text`, cut at the last line break within MAX_SEGMENT_CHARS if it is longer."""
     if len(text) <= MAX_SEGMENT_CHARS:
         return text
-    end = text.rfind("\n", 0, MAX_SEGMENT_CHARS + 1)
-    return f"{text[:end if end > 0 else MAX_SEGMENT_CHARS]}\n{CUT_MARKER}"
+    head = text[:MAX_SEGMENT_CHARS + 1].rpartition("\n")[0] or text[:MAX_SEGMENT_CHARS]
+    return f"{head}\n{CUT_MARKER}"
 
 
 def _lies_within(span, other):

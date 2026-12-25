@@ -270,11 +270,11 @@ def main(
         sys.exit(str(exc))
     try:
         prepared = [prepare(fixture, checkouts_dir) for fixture in fixtures]
-        segments = {
-            fixture.name: judge_segments(fixture, checkout, mapped)
-            for fixture, checkout, mapped, _ in prepared
-            if args.judge
-        }
+        if args.judge:
+            segments = {
+                fixture.name: judge_segments(fixture, checkout, mapped)
+                for fixture, checkout, mapped, _ in prepared
+            }
         indexes = [
             get_index(fixture, checkout, args.allow_index_cost)
             for fixture, checkout, _, _ in prepared
