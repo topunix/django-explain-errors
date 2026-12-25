@@ -5,7 +5,9 @@ temporary directory, and every client is a mock.
 """
 import contextlib
 import io
+import json
 import os
+import subprocess
 import sys
 import traceback
 import unittest
@@ -441,6 +443,96 @@ class IndexTest(ClientTestCase):
         with self.assertRaisesRegex(IndexBuildError, "acme_no_orders: .*too many tokens"):
             self.get_index()
         self.client.embeddings.create.side_effect = None
+
+
+class RunTest(ReplayTestCase):
+    """The entry point, in a process of its own: it sets up Django itself."""
+
+    def setUp(self):
+        super().setUp()
+        self.fixtures_dir = self.tmp / "fixtures"
+        self.fixtures_dir.mkdir()
+        # The loader only accepts GitHub URLs, so git is told where this one is.
+        self.gitconfig = self.tmp / "gitconfig"
+        self.gitconfig.write_text(
+            f'[url "{self.repo_url}"]\n\tinsteadOf = {FIXTURE["repo_url"]}\n', encoding="utf-8"
+        )
+
+    def write_fixture(self, **changes):
+        directory = self.fixtures_dir / FIXTURE["name"]
+        directory.mkdir()
+        values = {**FIXTURE, "pre_fix_sha": self.sha, **changes}
+        (directory / "fixture.json").write_text(json.dumps(values), encoding="utf-8")
+        (directory / "traceback.txt").write_text(TRACEBACK, encoding="utf-8")
+        (directory / "fix.diff").write_text(FIX_DIFF, encoding="utf-8")
+
+    def run_main(self, *options):
+        env = {**os.environ, "GIT_CONFIG_GLOBAL": str(self.gitconfig)}
+        env.pop("DJANGO_SETTINGS_MODULE", None)
+        return subprocess.run(
+            [sys.executable, "-m", "tests._eval_real_world_e2e_runner", str(self.tmp), *options],
+            cwd=REPO_ROOT, env=env, timeout=180,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True,
+        )
+
+    def results(self):
+        return list((self.tmp / "results").glob("*"))
+
+    def test_no_fixtures(self):
+        result = self.run_main("--runs", "3")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("No real-world fixtures", result.stdout)
+        self.assertEqual(self.results(), [])
+
+    @requires_sqlite_vec
+    def test_the_results_file(self):
+        self.write_fixture()
+        result = self.run_main("--runs", "2", "--fixture", FIXTURE["name"])
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertFalse(self.trap.exists())
+        [path] = self.results()
+        self.assertRegex(path.name, r"^real-world-\d{8}T\d{6}Z\.json$")
+        data = json.loads(path.read_text(encoding="utf-8"))
+        self.assertEqual(data["fixture_set"], "real_world")
+        self.assertRegex(data["git_sha"], "^[0-9a-f]{40}$")
+        self.assertEqual(data["generator_model"], "gpt-6-luna")
+        self.assertEqual(data["embedding_model"], "text-embedding-3-small")
+        self.assertEqual(data["runs"], 2)
+        fixture = data["fixtures"][FIXTURE["name"]]
+        self.assertEqual(fixture["commit"], self.sha)
+        self.assertEqual(fixture["repo_url"], FIXTURE["repo_url"])
+        self.assertEqual((fixture["frames"]["total"], fixture["frames"]["mapped"]), (2, 1))
+        [unmapped] = fixture["frames"]["unmapped"]
+        self.assertEqual((unmapped["function"], unmapped["candidates"]), ("_get_response", []))
+        self.assertEqual(fixture["line_drift"], {"matches": 1, "mismatches": []})
+        self.assertEqual((fixture["index"]["files"], fixture["index"]["chunks"]), (3, 4))
+        self.assertFalse(fixture["index"]["reused"])
+
+        self.assertEqual(
+            [(call["rag_enabled"], call["run_index"]) for call in data["calls"]],
+            [(False, 0), (False, 1), (True, 0), (True, 1)],
+        )
+        for call in data["calls"]:
+            self.assertEqual(call["fixture"], FIXTURE["name"])
+            self.assertEqual(call["explanation"], "Mocked explanation.")
+            self.assertEqual(call["traceback"], TRACEBACK)
+            self.assertEqual(bool(call.get("retrieval")), call["rag_enabled"])
+
+    @requires_sqlite_vec
+    def test_a_leak_stops_the_run(self):
+        self.write("src/shop/notes.txt", "return render_empty_order_page(request)")
+        self.sha = self.commit()
+        self.write_fixture()
+        result = self.run_main()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("LEAK src/shop/notes.txt:1: ", result.stderr)
+        self.assertEqual(self.results(), [])
+
+    def test_an_unknown_fixture(self):
+        self.write_fixture()
+        result = self.run_main("--fixture", "another")
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("no fixture named another", result.stderr)
 
 
 if __name__ == "__main__":
