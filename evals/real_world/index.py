@@ -3,7 +3,9 @@ and kept for later runs.
 """
 import hashlib
 import json
+import math
 from collections import namedtuple
+from pathlib import Path
 from unittest.mock import patch
 
 import openai
@@ -28,11 +30,22 @@ EMBED_USD_PER_1M_TOKENS = {
 # Characters in a token. Source code has more, so this errs on the dear side.
 CHARS_PER_TOKEN = 3
 
+# The most tokens OpenAI embeds as one text, for every model above, from
+# https://developers.openai.com/api/reference/resources/embeddings/methods/create.
+# build_index() makes one text of a top-level class or function, however long.
+MAX_CHUNK_TOKENS = 8192
+
+# A chunk with more than this share of the limit is counted as near it.
+NEAR_LIMIT = 0.8
+
 # USD for one index. With the default model this is 15 MB of source, more than
 # twice Django's own. A fixture above it has probably listed too much.
 MAX_INDEX_COST = 0.10
 
-IndexInfo = namedtuple("IndexInfo", ["path", "files", "chunks", "cost", "reused"])
+# near_limit is how many chunks are near MAX_CHUNK_TOKENS.
+IndexInfo = namedtuple(
+    "IndexInfo", ["path", "files", "chunks", "near_limit", "cost", "reused"]
+)
 
 
 class IndexBuildError(Exception):
@@ -50,8 +63,8 @@ def index_settings(fixture, checkout, index_path):
 def get_index(fixture, checkout, allow_cost=False):
     """The IndexInfo of the fixture's index, built on first use and reused until
     what goes into it changes. Prints its size and estimated cost before any
-    text is embedded. Raises IndexBuildError if the cost is above
-    MAX_INDEX_COST and `allow_cost` is false.
+    text is embedded. Raises IndexBuildError if a chunk is too long to embed, or
+    if the cost is above MAX_INDEX_COST and `allow_cost` is false.
     """
     files = [
         str(checkout / path) for path in source_files(fixture, checkout)
@@ -62,13 +75,24 @@ def get_index(fixture, checkout, allow_cost=False):
         raise IndexBuildError(f"{fixture.name}: nothing to index under source_paths")
     path = checkout.parent / INDEXES_DIRNAME / f"{checkout.name}-{_key(fixture, chunks)}.db"
     cost = _estimated_cost(chunks)
-    info = IndexInfo(path, len(files), len(chunks), cost, reused=path.exists())
+    near_limit = len(_chunks_above(NEAR_LIMIT * MAX_CHUNK_TOKENS, chunks))
+    info = IndexInfo(path, len(files), len(chunks), near_limit, cost, reused=path.exists())
     size = f"{info.files} files, {info.chunks} chunks"
     if info.reused:
         print(f"{fixture.name}: reusing the index of {size}")
         return info
 
     print(f"{fixture.name}: indexing {size}, estimated cost ${cost:.4f}")
+    too_long = _chunks_above(MAX_CHUNK_TOKENS, chunks)
+    if too_long:
+        places = "".join(
+            f"\n  {Path(file).relative_to(checkout).as_posix()}:{start}: about {math.ceil(tokens)} tokens"
+            for file, start, tokens in too_long
+        )
+        raise IndexBuildError(
+            f"{fixture.name}: too long to embed, above {MAX_CHUNK_TOKENS} tokens. "
+            f"Add an index_exclude entry for each of these files:{places}"
+        )
     if cost > MAX_INDEX_COST and not allow_cost:
         raise IndexBuildError(
             f"{fixture.name}: the index is estimated to cost more than ${MAX_INDEX_COST:.2f}"
@@ -94,12 +118,28 @@ def _chunks(files):
     ]
 
 
+def _estimated_tokens(text):
+    return len(text) / CHARS_PER_TOKEN
+
+
+def _chunks_above(limit, chunks):
+    """The (path, start, tokens) of each chunk estimated to have more tokens than
+    `limit`. None with local embeddings, which cut a long text short.
+    """
+    if get_embed_backend() == BACKEND_LOCAL:
+        return []
+    return [
+        (path, start, _estimated_tokens(text)) for path, start, _, text in chunks
+        if _estimated_tokens(text) > limit
+    ]
+
+
 def _estimated_cost(chunks):
     if get_embed_backend() == BACKEND_LOCAL:
         return 0.0
     dearest = max(EMBED_USD_PER_1M_TOKENS.values())
     price = EMBED_USD_PER_1M_TOKENS.get(get_embed_model(), dearest)
-    return sum(len(text) for *_, text in chunks) / CHARS_PER_TOKEN / 1e6 * price
+    return sum(_estimated_tokens(text) for *_, text in chunks) / 1e6 * price
 
 
 def _key(fixture, chunks):

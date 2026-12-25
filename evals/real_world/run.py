@@ -116,6 +116,7 @@ def fixture_record(prepared, index):
         "index": {
             "files": index.files,
             "chunks": index.chunks,
+            "chunks_near_token_limit": index.near_limit,
             "estimated_cost_usd": index.cost,
             "reused": index.reused,
         },
