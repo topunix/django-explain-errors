@@ -25,6 +25,8 @@ and for which kinds of errors.
 - **Result:** RAG-on won 35 of 43 scored comparisons (5 RAG-off, 3 ties, 3 runs).
   Measured before the fixture leakage audit; not comparable with later runs
   (see Results).
+- **Fixes that work as written:** RAG-on 40 and 41 of 45, RAG-off 25 and 22
+  (two runs, no judge involved; see [Fix validity](#fix-validity)).
 - **Biggest gains:** `points_to_fix_location` and `no_fabrication`.
 - **Latency:** p50 2.22s RAG-on vs 2.12s RAG-off.
 - **Cost:** about $1.37 per `--runs 3` pass, mostly the judge.
@@ -580,7 +582,85 @@ This run is provisional for the reason at the top of this section.
 
 ## Fix validity
 
-No run has been recorded yet.
+Two runs of the Fix validity workflow, 51689372878 (run 1) and 51691420213
+(run 2), both at commit b669e8f. Both reuse the explanations of Evals run
+51492064990 (results file `20261224T023817Z.json`), with patch writer
+`gpt-6-luna` and the same prompts. Each made 225 patch-writer calls, with 0
+patch-writer failures, 0 retries and 0 patches blocked by redaction. What each
+number can and cannot show is in "Fix-validity pipeline" in METHODOLOGY.md.
+
+Every cell with two numbers is run 1 / run 2. Raw counts.
+
+Every row has 45 explanations. "Explained" is the judge's `identifies_cause`,
+so it is provisional: 44 with 1 unknown in every RAG row in both runs. It does
+not apply to the control arm.
+
+| Arm and mode | Fix proposed | Patch applied | Does not parse | Verified | Verified, group A (of 30) | Verified, group B (of 15) |
+|---|---|---|---|---|---|---|
+| `rag_on adapted` | 43 / 43 | 43 / 43 | 0 / 0 | 43 / 43 | 28 / 28 | 15 / 15 |
+| `rag_on literal` | 45 / 45 | 45 / 45 | 1 / 1 | 40 / 41 | 25 / 26 | 15 / 15 |
+| `rag_off adapted` | 41 / 43 | 41 / 43 | 0 / 0 | 39 / 42 | 25 / 28 | 14 / 14 |
+| `rag_off literal` | 43 / 45 | 43 / 45 | 0 / 0 | 25 / 22 | 15 / 13 | 10 / 9 |
+| `control` | 0 / 0 | 0 / 0 | 0 / 0 | 0 / 0 | 0 / 0 | 0 / 0 |
+
+### Verified of 3, per fixture
+
+The control arm verified 0 of 3 for every fixture in both runs. A weak oracle
+also passes a fix that swallows the exception and returns some text.
+
+| Fixture | `rag_on adapted` | `rag_on literal` | `rag_off adapted` | `rag_off literal` |
+|---|---|---|---|---|
+| `none_attribute` (weak oracle) | 3 / 3 | 3 / 3 | 2 / 3 | 0 / 0 |
+| `str_recursion` | 3 / 3 | 3 / 3 | 3 / 3 | 0 / 0 |
+| `bad_lookup` | 3 / 3 | 3 / 3 | 3 / 3 | 3 / 3 |
+| `missing_profile` (weak oracle) | 3 / 3 | 3 / 3 | 3 / 3 | 3 / 3 |
+| `non_unique_get` | 3 / 3 | 2 / 3 | 2 / 2 | 2 / 1 |
+| `unexpected_kwarg` | 3 / 3 | 2 / 2 | 3 / 3 | 0 / 0 |
+| `unvalidated_int` | 3 / 3 | 3 / 3 | 3 / 3 | 3 / 3 |
+| `missing_fk` | 3 / 3 | 3 / 3 | 3 / 3 | 0 / 0 |
+| `missing_post_key` (weak oracle) | 1 / 1 | 0 / 0 | 0 / 2 | 1 / 0 |
+| `get_not_404` | 3 / 3 | 3 / 3 | 3 / 3 | 3 / 3 |
+| `template_typo` | 3 / 3 | 3 / 3 | 3 / 3 | 3 / 3 |
+| `url_name_typo` | 3 / 3 | 3 / 3 | 3 / 3 | 2 / 1 |
+| `missing_tag_library` | 3 / 3 | 3 / 3 | 3 / 3 | 3 / 3 |
+| `import_typo` | 3 / 3 | 3 / 3 | 2 / 2 | 0 / 0 |
+| `unclosed_tag` | 3 / 3 | 3 / 3 | 3 / 3 | 2 / 2 |
+
+### Judge versus oracle
+
+The judge's `fix_would_work` against the oracle, for the explanations with an
+applied patch and an answer from the judge. The rest are left out. The judge
+side is provisional.
+
+| Arm and mode | "Would work", verified | "Would work", not verified | "Would not", verified | "Would not", not verified | Left out |
+|---|---|---|---|---|---|
+| `rag_on adapted` | 42 / 42 | 0 / 0 | 0 / 0 | 0 / 0 | 3 / 3 |
+| `rag_on literal` | 39 / 40 | 4 / 3 | 0 / 0 | 1 / 1 | 1 / 1 |
+| `rag_off adapted` | 31 / 33 | 1 / 1 | 7 / 8 | 1 / 0 | 5 / 3 |
+| `rag_off literal` | 24 / 21 | 10 / 14 | 0 / 0 | 8 / 9 | 3 / 1 |
+
+Verdicts that changed between the two runs, of 45 per row: `rag_on adapted` 0,
+`rag_on literal` 1, `rag_off adapted` 3, `rag_off literal` 3.
+
+### Reading it
+
+- As written (literal), RAG-on verified 40 and 41 of 45 and RAG-off 25 and 22.
+- Adapted, RAG-on verified 43 and 43 and RAG-off 39 and 42. That difference is
+  within the variation between the two runs and supports no conclusion.
+- The control arm proposed no fix in either run.
+- Five fixtures verified 0 of 3 for RAG-off as written in both runs:
+  `none_attribute`, `str_recursion`, `unexpected_kwarg`, `missing_fk`,
+  `import_typo`.
+- `missing_post_key` verified at most 2 of 3 in every row.
+- When the judge said a fix would not work, the literal patch was not verified
+  in every case (9 of 9, then 10 of 10). When it said a fix would work, the
+  literal patch was not verified 4 and 3 times of 43 for RAG-on, and 10 of 34
+  then 14 of 35 for RAG-off. The judge side of this comparison is provisional,
+  and a literal failure can come from applying an illustrative snippet word for
+  word.
+- Limits: 15 synthetic fixtures; both runs reuse one set of explanations, so
+  the variation measured is the patch writer's only; one patch-writer model;
+  literal mode is a strict lower bound; three weak oracles.
 
 ## Limitations
 
