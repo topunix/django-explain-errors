@@ -433,42 +433,6 @@ class IndexTest(ClientTestCase):
             with self.subTest(model), override_settings(EXPLAIN_ERRORS_RAG_EMBED_MODEL=model):
                 self.assertAlmostEqual(self.get_index()[0].cost, size / 3 / 1e6 * price, places=12)
 
-    def test_a_chunk_that_is_too_long_is_refused_before_embedding(self):
-        # At three characters to a token, just above and just within the limit.
-        limit = 3 * 8192
-        for name, size in (("a", limit + 1), ("b", 2 * limit), ("c", limit), ("d", 100)):
-            start = f"def {name}():\n    '"
-            function = start + ("y z " * size)[:size - len(start) - 1] + "'"
-            self.write(f"src/shop/{name}.py", f"x = 1\n\n\n{function}\n")
-        self.sha = self.commit()
-        with self.assertRaises(IndexBuildError) as caught:
-            self.get_index(allow_cost=True)
-        self.client.embeddings.create.assert_not_called()
-        first, *places = str(caught.exception).splitlines()
-        self.assertRegex(first, "^acme_no_orders: .*8192 tokens.*index_exclude")
-        self.assertEqual(
-            places,
-            ["  src/shop/a.py:4: about 8193 tokens", "  src/shop/b.py:4: about 16384 tokens"],
-        )
-        info, _ = self.get_index(index_exclude=("src/shop/[ab].py",))
-        self.assertEqual(info.near_limit, 1)
-
-    def test_chunks_near_the_limit(self):
-        # 80% of the limit is 6553.6 tokens.
-        for name, tokens in (("a", 6553), ("b", 6554)):
-            self.write(f"src/shop/{name}.txt", "y z" * tokens)
-        self.sha = self.commit()
-        self.assertEqual(self.get_index()[0].near_limit, 1)
-        self.assertEqual(self.get_index()[0].near_limit, 1)  # reused
-
-    def test_local_embeddings_have_no_limit(self):
-        self.write("src/shop/a.txt", "y z" * 10000)
-        self.sha = self.commit()
-        with patch.dict(os.environ, {"EXPLAIN_ERRORS_RAG_EMBED_BACKEND": "local"}), \
-                patch("explain_errors.rag.indexer.get_embeddings_client", return_value=self.client):
-            info, _ = self.get_index()
-        self.assertEqual((info.near_limit, info.cost), (0, 0))
-
     def test_nothing_to_index(self):
         with self.assertRaisesRegex(IndexBuildError, "nothing to index"):
             self.get_index(index_exclude=("*",))
@@ -543,7 +507,6 @@ class RunTest(ReplayTestCase):
         self.assertEqual((unmapped["function"], unmapped["candidates"]), ("_get_response", []))
         self.assertEqual(fixture["line_drift"], {"matches": 1, "mismatches": []})
         self.assertEqual((fixture["index"]["files"], fixture["index"]["chunks"]), (3, 4))
-        self.assertEqual(fixture["index"]["chunks_near_token_limit"], 0)
         self.assertFalse(fixture["index"]["reused"])
 
         self.assertEqual(

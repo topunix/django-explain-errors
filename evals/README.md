@@ -347,7 +347,7 @@ It writes `evals/results/real-world-<timestamp>.json` (git-ignored):
 |---|---|
 | `fixture_set` | Always `"real_world"`. |
 | `git_sha`, `generator_model`, `embedding_model`, `runs`, `timestamp` | As in the synthetic results file. |
-| `fixtures` | By name: `repo_url`; `commit`, the source used; `frames`, how many there are and are `mapped` to the source, and which are `unmapped`; `line_drift`, how many recorded lines match the source, and the `mismatches`; `index`, its size, how many chunks are near the token limit, its estimated cost and whether it was reused. |
+| `fixtures` | By name: `repo_url`; `commit`, the source used; `frames`, how many there are and are `mapped` to the source, and which are `unmapped`; `line_drift`, how many recorded lines match the source, and the `mismatches`; `index`, its size, estimated cost and whether it was reused. |
 | `calls` | One per call, with the fields of the synthetic file except `group` and `status_code`. |
 
 How the replay works and its limits are in "Real-world fixtures" in

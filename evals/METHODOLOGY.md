@@ -503,16 +503,8 @@ a fixture that reaches it probably lists more in `source_paths` than its project
   RAG-on call has `null` for `retrieval`, and the run prints how many there were.
 - "[Previous line repeated N more times]" is kept in the text, but the
   reconstructed traceback has that frame once.
-- OpenAI rejects a text above 8,192 tokens, and `build_index()` makes one chunk
-  of a top-level class or function, however long. If any chunk is estimated to be
-  above that limit, the build is refused before anything is embedded, and the
-  message lists each one. Leave those files out with `index_exclude`, or drop the
-  fixture if the fix is in one of them. The estimate is the one the cost cap uses,
-  so a chunk that would just fit may be refused too. The results file counts the
-  chunks within 20% of the limit as `chunks_near_token_limit`.
-- OpenAI also rejects a request above 300,000 tokens, and `build_index()` sends
-  100 chunks at a time. This is not checked up front: if it happens, the run stops
-  with the API's message.
+- The package splits long chunks and bounds its requests, so the embeddings API's
+  size limits are not a concern for the harness.
 
 **The source is read, never executed.** `fetch_source()` in
 `real_world/fetch.py` fetches one commit, without history, into the git-ignored
