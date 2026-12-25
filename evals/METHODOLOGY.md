@@ -358,3 +358,105 @@ be credited with what they verify beyond that.
   some text. The report marks them.
 - A fix that needs a new file or a migration cannot pass: edits only change
   existing files, and the runner only applies the migrations already there.
+
+## Real-world fixtures
+
+The fixtures in `fixtures.py` are bugs written for the harness. Those in
+`real_world/` are drawn from public projects: a traceback someone posted in an
+issue, and the change that fixed it. There are none yet, and nothing replays
+them yet. Results on them will be reported separately from the synthetic set.
+
+**The format.** One directory per fixture, `real_world/fixtures/<name>/`, with
+three files: `fixture.json`, `traceback.txt` and `fix.diff`. The fields of
+`fixture.json`, all required:
+
+| Field | Meaning |
+|---|---|
+| `name` | The directory's name. |
+| `repo_url` | `https://github.com/OWNER/REPO`, with nothing after it. |
+| `license` | SPDX id. |
+| `issue_url`, `fix_url` | The issue and the merged pull request, both in `repo_url`. |
+| `pre_fix_sha`, `fix_sha` | Full commit hashes: the source to index, and the fix. |
+| `expected_exception`, `expected_cause` | As in `fixtures.py`. |
+| `expected_fix_locations` | One or two of `path:function`, or `path` alone for a template or settings file. A class or `Class.method` also works. |
+| `fix_in_traceback` | Whether the traceback names the file of any expected fix location. |
+| `source_paths` | The directories to index. |
+| `index_exclude` | Files or globs under `source_paths` to leave out of the index. `*` also matches `/`. |
+| `realistic_lines` | Lines the fix adds that a reviewer accepted as realistic (see "The audit" below), each exactly as the diff adds it, without the surrounding whitespace. Often empty: `[]`. |
+
+Every path is relative to the root of the checkout. `load_fixtures()` in
+`real_world/loader.py` checks all of this and rejects a fixture that breaks a
+rule, so a bad one fails the unit tests. It compares only the end of a path
+when it checks `fix_in_traceback`, because a project can be installed
+anywhere.
+
+**Eligibility.**
+
+- The project's license is MIT, BSD-2-Clause, BSD-3-Clause or Apache-2.0, and
+  the project has a section in `real_world/THIRD_PARTY.md`.
+- The issue is closed and has a traceback.
+- The fix is merged and touches at most two source files.
+
+The loader checks the license. The rest is for whoever adds the fixture.
+
+**Preparing the traceback.** `scrub_traceback()` in `real_world/tracebacks.py`
+takes the issue's text and keeps the traceback, without log prefixes and with
+`user` for the user name in home directories. Read the result before storing
+it: a user name or a secret can also be in an exception message.
+
+**Replay, not reproduction.** A stored traceback is given to the explanation
+step as it is. The project is never installed or run, for three reasons:
+reproducing the error would need its dependencies, settings, database and data
+as they were on that day; it would mean running third-party code; and the
+traceback in the issue is what a user of this package would have had. The cost
+is that no oracle can run a suggested fix against these fixtures.
+
+**The source is read, never executed.** `fetch_source()` in
+`real_world/fetch.py` fetches one commit, without history, into the git-ignored
+`real_world/checkouts/`. It turns off git hooks, submodules and symbolic links.
+Nothing imports the source, runs any of it or puts it on `sys.path`. The
+checkouts are outside `real_world/fixtures/`, so an index built from one cannot
+contain a fix or a traceback.
+
+**The audit.** `python evals/real_world/audit.py NAME` looks for source that
+gives away the answer, the same problem as in "Fixture authoring rules" above.
+It first prints the last non-empty line of `traceback.txt`: a scrubbed
+traceback can still end in a log line that does not belong to it, so check that
+it is the exception. It then scans every file under `source_paths` minus
+`index_exclude`:
+
+| Finding | Meaning | Exit code |
+|---|---|---|
+| `LEAK` | A line contains a line that the fix adds, or the fix commit's hash (seven characters or more). | non-zero |
+| `REALISTIC` | A line would be a `LEAK` only because of lines listed in `realistic_lines`. | no effect |
+| `HINT` | A line refers to the issue or the fix by number or URL. | no effect |
+| `INVALID` | `fix.diff` does not apply to the checkout, a fix location or source path is not in it, or a line in `realistic_lines` would make no source line a `LEAK`. | non-zero |
+
+- Findings that differ only in where they are, if there are more than three,
+  are printed once, with the count and the first three places. `--verbose`
+  lists every place.
+- Added lines shorter than 20 characters are not searched for, and neither are
+  lines without a letter or digit. In Django's own source, more than half of
+  the lines below that length occur more than once, so a match means nothing.
+  Most of the longer ones occur once. Such a line has nothing to accept, so
+  listing it is `INVALID`.
+- A source line that the fix removes is never a `LEAK`. It is the bug itself,
+  or code that the fix only moves or indents.
+- The fix commit's hash is always a `LEAK`.
+
+**Remedies for a `LEAK`.** Third-party source is never edited. There are three
+remedies:
+
+1. **Accept the line as realistic**, by adding it to `realistic_lines`. This is
+   for ordinary code that the project has for its own reasons and that the fix
+   happens to repeat, such as an import that other modules use or a guard that
+   sibling views have. `docs/roadmap.md` keeps such code, because it is
+   legitimate grounding. Review every place first (`--verbose`): the entry
+   accepts the line wherever it appears. Do not accept a line that states this
+   bug's fix, such as a commented-out correct line or a comment describing the
+   bug.
+2. **Exclude the file**, by adding it to `index_exclude`. This is for a file
+   that states the fix and that the fixture can do without, such as a test, a
+   document or a changelog.
+3. **Drop the fixture.** This is for a leak that cannot be accepted and is in
+   the file the fix is in, because without that file the fixture tests nothing.
