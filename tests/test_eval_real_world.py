@@ -289,8 +289,13 @@ class LoaderTest(unittest.TestCase):
         self.write(source_paths=["C:/src"])
         self.assert_rejected("source_paths")
 
-    def test_the_real_fixtures_directory_is_empty(self):
-        self.assertEqual(load_fixtures(), [])
+    def test_real_fixtures_are_stored(self):
+        self.assertNotEqual(load_fixtures(), [])
+
+    def test_real_fixtures_cover_both_groups(self):
+        # The fix is in a file the traceback names, or outside all of them.
+        groups = {fixture.fix_in_traceback for fixture in load_fixtures()}
+        self.assertEqual(groups, {True, False})
 
     def test_every_real_fixture_is_valid(self):
         directories = sorted(path.name for path in FIXTURES_DIR.iterdir() if path.is_dir())

@@ -1,0 +1,158 @@
+Traceback (most recent call last):
+  File "/Users/user/.virtualenvs/wagtail/lib/python3.11/site-packages/django/core/handlers/exception.py", line 56, in inner
+    response = get_response(request)
+  File "/Users/user/.virtualenvs/wagtail/lib/python3.11/site-packages/django/core/handlers/base.py", line 220, in _get_response
+    response = response.render()
+  File "/Users/user/Development/tbx/wagtail/devscript/wagtail/wagtail/admin/auth.py", line 184, in overridden_render
+    return render()
+  File "/Users/user/.virtualenvs/wagtail/lib/python3.11/site-packages/django/template/response.py", line 114, in render
+    self.content = self.rendered_content
+  File "/Users/user/.virtualenvs/wagtail/lib/python3.11/site-packages/django/template/response.py", line 92, in rendered_content
+    return template.render(context, self._request)
+  File "/Users/user/.virtualenvs/wagtail/lib/python3.11/site-packages/django/template/backends/django.py", line 61, in render
+    return self.template.render(context)
+  File "/Users/user/.virtualenvs/wagtail/lib/python3.11/site-packages/django/template/base.py", line 175, in render
+    return self._render(context)
+  File "/Users/user/.virtualenvs/wagtail/lib/python3.11/site-packages/django/test/utils.py", line 111, in instrumented_test_render
+    return self.nodelist.render(context)
+  File "/Users/user/.virtualenvs/wagtail/lib/python3.11/site-packages/django/template/base.py", line 1000, in render
+    return SafeString("".join([node.render_annotated(context) for node in self]))
+  File "/Users/user/.virtualenvs/wagtail/lib/python3.11/site-packages/django/template/base.py", line 1000, in <listcomp>
+    return SafeString("".join([node.render_annotated(context) for node in self]))
+  File "/Users/user/.virtualenvs/wagtail/lib/python3.11/site-packages/django/template/base.py", line 958, in render_annotated
+    return self.render(context)
+  File "/Users/user/.virtualenvs/wagtail/lib/python3.11/site-packages/django/template/loader_tags.py", line 157, in render
+    return compiled_parent._render(context)
+  File "/Users/user/.virtualenvs/wagtail/lib/python3.11/site-packages/django/test/utils.py", line 111, in instrumented_test_render
+    return self.nodelist.render(context)
+  File "/Users/user/.virtualenvs/wagtail/lib/python3.11/site-packages/django/template/base.py", line 1000, in render
+    return SafeString("".join([node.render_annotated(context) for node in self]))
+  File "/Users/user/.virtualenvs/wagtail/lib/python3.11/site-packages/django/template/base.py", line 1000, in <listcomp>
+    return SafeString("".join([node.render_annotated(context) for node in self]))
+  File "/Users/user/.virtualenvs/wagtail/lib/python3.11/site-packages/django/template/base.py", line 958, in render_annotated
+    return self.render(context)
+  File "/Users/user/.virtualenvs/wagtail/lib/python3.11/site-packages/django/template/loader_tags.py", line 157, in render
+    return compiled_parent._render(context)
+  File "/Users/user/.virtualenvs/wagtail/lib/python3.11/site-packages/django/test/utils.py", line 111, in instrumented_test_render
+    return self.nodelist.render(context)
+  File "/Users/user/.virtualenvs/wagtail/lib/python3.11/site-packages/django/template/base.py", line 1000, in render
+    return SafeString("".join([node.render_annotated(context) for node in self]))
+  File "/Users/user/.virtualenvs/wagtail/lib/python3.11/site-packages/django/template/base.py", line 1000, in <listcomp>
+    return SafeString("".join([node.render_annotated(context) for node in self]))
+  File "/Users/user/.virtualenvs/wagtail/lib/python3.11/site-packages/django/template/base.py", line 958, in render_annotated
+    return self.render(context)
+  File "/Users/user/.virtualenvs/wagtail/lib/python3.11/site-packages/django/template/loader_tags.py", line 157, in render
+    return compiled_parent._render(context)
+  File "/Users/user/.virtualenvs/wagtail/lib/python3.11/site-packages/django/test/utils.py", line 111, in instrumented_test_render
+    return self.nodelist.render(context)
+  File "/Users/user/.virtualenvs/wagtail/lib/python3.11/site-packages/django/template/base.py", line 1000, in render
+    return SafeString("".join([node.render_annotated(context) for node in self]))
+  File "/Users/user/.virtualenvs/wagtail/lib/python3.11/site-packages/django/template/base.py", line 1000, in <listcomp>
+    return SafeString("".join([node.render_annotated(context) for node in self]))
+  File "/Users/user/.virtualenvs/wagtail/lib/python3.11/site-packages/django/template/base.py", line 958, in render_annotated
+    return self.render(context)
+  File "/Users/user/.virtualenvs/wagtail/lib/python3.11/site-packages/django/template/loader_tags.py", line 157, in render
+    return compiled_parent._render(context)
+  File "/Users/user/.virtualenvs/wagtail/lib/python3.11/site-packages/django/test/utils.py", line 111, in instrumented_test_render
+    return self.nodelist.render(context)
+  File "/Users/user/.virtualenvs/wagtail/lib/python3.11/site-packages/django/template/base.py", line 1000, in render
+    return SafeString("".join([node.render_annotated(context) for node in self]))
+  File "/Users/user/.virtualenvs/wagtail/lib/python3.11/site-packages/django/template/base.py", line 1000, in <listcomp>
+    return SafeString("".join([node.render_annotated(context) for node in self]))
+  File "/Users/user/.virtualenvs/wagtail/lib/python3.11/site-packages/django/template/base.py", line 958, in render_annotated
+    return self.render(context)
+  File "/Users/user/.virtualenvs/wagtail/lib/python3.11/site-packages/django/template/loader_tags.py", line 63, in render
+    result = block.nodelist.render(context)
+  File "/Users/user/.virtualenvs/wagtail/lib/python3.11/site-packages/django/template/base.py", line 1000, in render
+    return SafeString("".join([node.render_annotated(context) for node in self]))
+  File "/Users/user/.virtualenvs/wagtail/lib/python3.11/site-packages/django/template/base.py", line 1000, in <listcomp>
+    return SafeString("".join([node.render_annotated(context) for node in self]))
+  File "/Users/user/.virtualenvs/wagtail/lib/python3.11/site-packages/django/template/base.py", line 958, in render_annotated
+    return self.render(context)
+  File "/Users/user/.virtualenvs/wagtail/lib/python3.11/site-packages/django/template/loader_tags.py", line 63, in render
+    result = block.nodelist.render(context)
+  File "/Users/user/.virtualenvs/wagtail/lib/python3.11/site-packages/django/template/base.py", line 1000, in render
+    return SafeString("".join([node.render_annotated(context) for node in self]))
+  File "/Users/user/.virtualenvs/wagtail/lib/python3.11/site-packages/django/template/base.py", line 1000, in <listcomp>
+    return SafeString("".join([node.render_annotated(context) for node in self]))
+  File "/Users/user/.virtualenvs/wagtail/lib/python3.11/site-packages/django/template/base.py", line 958, in render_annotated
+    return self.render(context)
+  File "/Users/user/.virtualenvs/wagtail/lib/python3.11/site-packages/django/template/defaulttags.py", line 321, in render
+    return nodelist.render(context)
+  File "/Users/user/.virtualenvs/wagtail/lib/python3.11/site-packages/django/template/base.py", line 1000, in render
+    return SafeString("".join([node.render_annotated(context) for node in self]))
+  File "/Users/user/.virtualenvs/wagtail/lib/python3.11/site-packages/django/template/base.py", line 1000, in <listcomp>
+    return SafeString("".join([node.render_annotated(context) for node in self]))
+  File "/Users/user/.virtualenvs/wagtail/lib/python3.11/site-packages/django/template/base.py", line 958, in render_annotated
+    return self.render(context)
+  File "/Users/user/.virtualenvs/wagtail/lib/python3.11/site-packages/django/template/defaulttags.py", line 238, in render
+    nodelist.append(node.render_annotated(context))
+  File "/Users/user/.virtualenvs/wagtail/lib/python3.11/site-packages/django/template/base.py", line 958, in render_annotated
+    return self.render(context)
+  File "/Users/user/.virtualenvs/wagtail/lib/python3.11/site-packages/django/template/library.py", line 239, in render
+    output = self.func(*resolved_args, **resolved_kwargs)
+  File "/Users/user/Development/tbx/wagtail/devscript/wagtail/wagtail/admin/templatetags/wagtailadmin_tags.py", line 992, in component
+    return obj.render_html(context)
+  File "/Users/user/Development/tbx/wagtail/devscript/wagtail/wagtail/admin/ui/components.py", line 22, in render_html
+    return template.render(context_data)
+  File "/Users/user/.virtualenvs/wagtail/lib/python3.11/site-packages/django/template/backends/django.py", line 61, in render
+    return self.template.render(context)
+  File "/Users/user/.virtualenvs/wagtail/lib/python3.11/site-packages/django/template/base.py", line 175, in render
+    return self._render(context)
+  File "/Users/user/.virtualenvs/wagtail/lib/python3.11/site-packages/django/test/utils.py", line 111, in instrumented_test_render
+    return self.nodelist.render(context)
+  File "/Users/user/.virtualenvs/wagtail/lib/python3.11/site-packages/django/template/base.py", line 1000, in render
+    return SafeString("".join([node.render_annotated(context) for node in self]))
+  File "/Users/user/.virtualenvs/wagtail/lib/python3.11/site-packages/django/template/base.py", line 1000, in <listcomp>
+    return SafeString("".join([node.render_annotated(context) for node in self]))
+  File "/Users/user/.virtualenvs/wagtail/lib/python3.11/site-packages/django/template/base.py", line 958, in render_annotated
+    return self.render(context)
+  File "/Users/user/.virtualenvs/wagtail/lib/python3.11/site-packages/django/template/defaulttags.py", line 321, in render
+    return nodelist.render(context)
+  File "/Users/user/.virtualenvs/wagtail/lib/python3.11/site-packages/django/template/base.py", line 1000, in render
+    return SafeString("".join([node.render_annotated(context) for node in self]))
+  File "/Users/user/.virtualenvs/wagtail/lib/python3.11/site-packages/django/template/base.py", line 1000, in <listcomp>
+    return SafeString("".join([node.render_annotated(context) for node in self]))
+  File "/Users/user/.virtualenvs/wagtail/lib/python3.11/site-packages/django/template/base.py", line 958, in render_annotated
+    return self.render(context)
+  File "/Users/user/Development/tbx/wagtail/devscript/wagtail/wagtail/admin/templatetags/wagtailadmin_tags.py", line 1064, in render
+    children = self.nodelist.render(context) if self.nodelist else ""
+  File "/Users/user/.virtualenvs/wagtail/lib/python3.11/site-packages/django/template/base.py", line 1000, in render
+    return SafeString("".join([node.render_annotated(context) for node in self]))
+  File "/Users/user/.virtualenvs/wagtail/lib/python3.11/site-packages/django/template/base.py", line 1000, in <listcomp>
+    return SafeString("".join([node.render_annotated(context) for node in self]))
+  File "/Users/user/.virtualenvs/wagtail/lib/python3.11/site-packages/django/template/base.py", line 958, in render_annotated
+    return self.render(context)
+  File "/Users/user/.virtualenvs/wagtail/lib/python3.11/site-packages/django/template/defaulttags.py", line 238, in render
+    nodelist.append(node.render_annotated(context))
+  File "/Users/user/.virtualenvs/wagtail/lib/python3.11/site-packages/django/template/base.py", line 958, in render_annotated
+    return self.render(context)
+  File "/Users/user/.virtualenvs/wagtail/lib/python3.11/site-packages/django/template/defaulttags.py", line 541, in render
+    return self.nodelist.render(context)
+  File "/Users/user/.virtualenvs/wagtail/lib/python3.11/site-packages/django/template/base.py", line 1000, in render
+    return SafeString("".join([node.render_annotated(context) for node in self]))
+  File "/Users/user/.virtualenvs/wagtail/lib/python3.11/site-packages/django/template/base.py", line 1000, in <listcomp>
+    return SafeString("".join([node.render_annotated(context) for node in self]))
+  File "/Users/user/.virtualenvs/wagtail/lib/python3.11/site-packages/django/template/base.py", line 958, in render_annotated
+    return self.render(context)
+  File "/Users/user/.virtualenvs/wagtail/lib/python3.11/site-packages/django/template/loader_tags.py", line 208, in render
+    return template.render(context)
+  File "/Users/user/.virtualenvs/wagtail/lib/python3.11/site-packages/django/template/base.py", line 177, in render
+    return self._render(context)
+  File "/Users/user/.virtualenvs/wagtail/lib/python3.11/site-packages/django/test/utils.py", line 111, in instrumented_test_render
+    return self.nodelist.render(context)
+  File "/Users/user/.virtualenvs/wagtail/lib/python3.11/site-packages/django/template/base.py", line 1000, in render
+    return SafeString("".join([node.render_annotated(context) for node in self]))
+  File "/Users/user/.virtualenvs/wagtail/lib/python3.11/site-packages/django/template/base.py", line 1000, in <listcomp>
+    return SafeString("".join([node.render_annotated(context) for node in self]))
+  File "/Users/user/.virtualenvs/wagtail/lib/python3.11/site-packages/django/template/base.py", line 958, in render_annotated
+    return self.render(context)
+  File "/Users/user/.virtualenvs/wagtail/lib/python3.11/site-packages/django/template/library.py", line 239, in render
+    output = self.func(*resolved_args, **resolved_kwargs)
+  File "/Users/user/Development/tbx/wagtail/devscript/wagtail/wagtail/admin/templatetags/wagtailadmin_tags.py", line 270, in test_page_is_public
+    is_private = any(
+  File "/Users/user/Development/tbx/wagtail/devscript/wagtail/wagtail/admin/templatetags/wagtailadmin_tags.py", line 271, in <genexpr>
+    page.path.startswith(restricted_path)
+
+Exception Type: AttributeError at /admin/
+Exception Value: 'Person' object has no attribute 'path'

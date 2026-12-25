@@ -1,0 +1,21 @@
+{
+  "name": "linkding-568",
+  "repo_url": "https://github.com/sissbruecker/linkding",
+  "license": "MIT",
+  "issue_url": "https://github.com/sissbruecker/linkding/issues/568",
+  "fix_url": "https://github.com/sissbruecker/linkding/pull/569",
+  "pre_fix_sha": "dc9799cc535f6eb51e3748f9f7ea20a967be023e",
+  "fix_sha": "560769f068d4fb8fa325b5d3460550090f6815b4",
+  "expected_exception": "TypeError",
+  "exception_message": "'NoneType' object is not iterable",
+  "expected_cause": "The feed's sanitize function is called with None for a bookmark that has no text in that field, and it iterates over its argument without checking.",
+  "expected_fix_locations": [
+    "bookmarks/feeds.py:sanitize"
+  ],
+  "fix_in_traceback": true,
+  "source_paths": [
+    "bookmarks"
+  ],
+  "index_exclude": [],
+  "realistic_lines": []
+}

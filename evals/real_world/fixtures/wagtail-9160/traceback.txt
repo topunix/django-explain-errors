@@ -1,0 +1,44 @@
+Traceback (most recent call last):
+  File "/.../venv/lib/python3.10/site-packages/django/core/handlers/exception.py", line 55, in inner
+    response = get_response(request)
+  File "/.../venv/lib/python3.10/site-packages/django/core/handlers/base.py", line 197, in _get_response
+    response = wrapped_callback(request, *callback_args, **callback_kwargs)
+  File "/.../venv/lib/python3.10/site-packages/django/views/decorators/cache.py", line 62, in _wrapped_view_func
+    response = view_func(request, *args, **kwargs)
+  File "/.../venv/lib/python3.10/site-packages/wagtail/admin/urls/__init__.py", line 165, in wrapper
+    return view_func(request, *args, **kwargs)
+  File "/.../venv/lib/python3.10/site-packages/wagtail/admin/auth.py", line 205, in decorated_view
+    return view_func(request, *args, **kwargs)
+  File "/.../venv/lib/python3.10/site-packages/django/views/generic/base.py", line 103, in view
+    return self.dispatch(request, *args, **kwargs)
+  File "/.../venv/lib/python3.10/site-packages/django/views/generic/base.py", line 142, in dispatch
+    return handler(request, *args, **kwargs)
+  File "/.../venv/lib/python3.10/site-packages/django/utils/decorators.py", line 46, in _wrapper
+    return bound_method(*args, **kwargs)
+  File "/.../venv/lib/python3.10/site-packages/wagtail/admin/auth.py", line 62, in wrapped_view_func
+    return view_func(request, *args, **kwargs)
+  File "/.../venv/lib/python3.10/site-packages/wagtail/images/views/images.py", line 49, in get
+    return super().get(request)
+  File "/.../venv/lib/python3.10/site-packages/django/views/generic/base.py", line 216, in get
+    context = self.get_context_data(**kwargs)
+  File "/.../venv/lib/python3.10/site-packages/wagtail/images/views/images.py", line 147, in get_context_data
+    context = super().get_context_data(**kwargs)
+  File "/.../venv/lib/python3.10/site-packages/wagtail/images/views/images.py", line 114, in get_context_data
+    images = images.search(query_string)
+  File "/.../venv/lib/python3.10/site-packages/wagtail/search/queryset.py", line 18, in search
+    return search_backend.search(
+  File "/.../venv/lib/python3.10/site-packages/wagtail/search/backends/base.py", line 432, in search
+    return self._search(
+  File "/.../venv/lib/python3.10/site-packages/wagtail/search/backends/base.py", line 419, in _search
+    search_query_compiler.check()
+  File "/.../venv/lib/python3.10/site-packages/wagtail/search/backends/base.py", line 217, in check
+    self._get_filters_from_where_node(self.queryset.query.where, check_only=True)
+  File "/.../venv/lib/python3.10/site-packages/wagtail/search/backends/base.py", line 145, in _get_filters_from_where_node
+    child_filters = [
+  File "/.../venv/lib/python3.10/site-packages/wagtail/search/backends/base.py", line 146, in <listcomp>
+    self._get_filters_from_where_node(child)
+  File "/.../venv/lib/python3.10/site-packages/wagtail/search/backends/base.py", line 133, in _get_filters_from_where_node
+    return self._process_filter(
+  File "/.../venv/lib/python3.10/site-packages/wagtail/search/backends/base.py", line 81, in _process_filter
+    raise FilterFieldError(
+wagtail.search.backends.base.FilterFieldError: Cannot filter search results with field "name". Please add index.FilterField('name') to Image.search_fields.

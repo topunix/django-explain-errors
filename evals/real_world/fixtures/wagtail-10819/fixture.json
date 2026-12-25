@@ -1,0 +1,22 @@
+{
+  "name": "wagtail-10819",
+  "repo_url": "https://github.com/wagtail/wagtail",
+  "license": "BSD-3-Clause",
+  "issue_url": "https://github.com/wagtail/wagtail/issues/10819",
+  "fix_url": "https://github.com/wagtail/wagtail/pull/10820",
+  "pre_fix_sha": "6dfa97b908ca967cff383f6f4ac7368df6e1adf5",
+  "fix_sha": "c97a2191f2fd8a388e694e99a06d1deac8ed0cca",
+  "expected_exception": "AttributeError",
+  "exception_message": "'Person' object has no attribute 'path'",
+  "expected_cause": "The dashboard's moderation panels include the page privacy indicator for every object in moderation. A snippet in moderation is not a page and has no path, so rendering the indicator fails.",
+  "expected_fix_locations": [
+    "wagtail/admin/templates/wagtailadmin/home/user_objects_in_workflow_moderation.html",
+    "wagtail/admin/templates/wagtailadmin/home/workflow_objects_to_moderate.html"
+  ],
+  "fix_in_traceback": false,
+  "source_paths": [
+    "wagtail"
+  ],
+  "index_exclude": [],
+  "realistic_lines": []
+}

@@ -1,0 +1,25 @@
+{
+  "name": "netbox-21893",
+  "repo_url": "https://github.com/netbox-community/netbox",
+  "license": "Apache-2.0",
+  "issue_url": "https://github.com/netbox-community/netbox/issues/21893",
+  "fix_url": "https://github.com/netbox-community/netbox/pull/21931",
+  "pre_fix_sha": "1af320e0a9dc2c44134f9e6bfa942f62f77bfae9",
+  "fix_sha": "3d76eb887be90a11187c2f54f3d2d87f51068322",
+  "expected_exception": "PermissionDenied",
+  "exception_message": "",
+  "expected_cause": "ObjectsTablePanel embeds a table of related objects without checking that the user has permission to view that model, so the embedded view denies the request.",
+  "expected_fix_locations": [
+    "netbox/netbox/ui/panels.py:ObjectsTablePanel"
+  ],
+  "fix_in_traceback": false,
+  "source_paths": [
+    "netbox"
+  ],
+  "index_exclude": [],
+  "realistic_lines": [
+    "ctx = self.get_context(context)",
+    "return render_to_string(self.template_name, ctx, request=ctx.get('request'))",
+    "from utilities.permissions import get_permission_for_model"
+  ]
+}

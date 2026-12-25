@@ -1,0 +1,36 @@
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.9/site-packages/graphql/execution/executor.py", line 452, in resolve_or_error
+    return executor.execute(resolve_fn, source, info, **args)
+  File "/usr/local/lib/python3.9/site-packages/graphql/execution/executors/sync.py", line 16, in execute
+    return fn(*args, **kwargs)
+  File "/app/saleor/graphql/core/mutations.py", line 374, in mutate
+    response = cls.perform_mutation(root, info, **data)
+  File "/app/saleor/graphql/checkout/mutations/checkout_complete.py", line 170, in perform_mutation
+    order, action_required, action_data = complete_checkout(
+  File "/usr/local/lib/python3.9/contextlib.py", line 126, in __exit__
+    next(self.gen)
+  File "/app/saleor/core/transactions.py", line 18, in transaction_with_commit_on_errors
+    error = e
+  File "/usr/local/lib/python3.9/contextlib.py", line 126, in __exit__
+    next(self.gen)
+  File "/app/saleor/core/tracing.py", line 28, in traced_atomic_transaction
+    yield
+  File "/usr/local/lib/python3.9/site-packages/django/db/transaction.py", line 290, in __exit__
+    connection.set_autocommit(True)
+  File "/usr/local/lib/python3.9/site-packages/django/db/backends/base/base.py", line 420, in set_autocommit
+    self.run_and_clear_commit_hooks()
+  File "/usr/local/lib/python3.9/site-packages/django/db/backends/base/base.py", line 653, in run_and_clear_commit_hooks
+    func()
+  File "/app/saleor/checkout/complete_checkout.py", line 552, in <lambda>
+    lambda: order_created(
+  File "/app/saleor/order/actions.py", line 93, in order_created
+    order_captured(
+  File "/app/saleor/order/actions.py", line 308, in order_captured
+    handle_fully_paid_order(manager, order_info, user, app)
+  File "/app/saleor/order/actions.py", line 143, in handle_fully_paid_order
+    automatically_fulfill_digital_lines(order_info, manager)
+  File "/usr/local/lib/python3.9/contextlib.py", line 79, in inner
+    return func(*args, **kwds)
+  File "/app/saleor/order/actions.py", line 597, in automatically_fulfill_digital_lines
+    line_data.warehouse_pk = allocation.stock.warehouse.pk  # type: ignore
+AttributeError: 'NoneType' object has no attribute 'stock'

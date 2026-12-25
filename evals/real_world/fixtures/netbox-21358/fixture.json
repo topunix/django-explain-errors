@@ -1,0 +1,21 @@
+{
+  "name": "netbox-21358",
+  "repo_url": "https://github.com/netbox-community/netbox",
+  "license": "Apache-2.0",
+  "issue_url": "https://github.com/netbox-community/netbox/issues/21358",
+  "fix_url": "https://github.com/netbox-community/netbox/pull/21391",
+  "pre_fix_sha": "4b22be03a03bf01e08cd4a974dcb7007bef736f9",
+  "fix_sha": "7df062d590a29621f368bd54b9391d0713b06440",
+  "expected_exception": "FieldError",
+  "exception_message": "Cannot resolve keyword 'token' into field. Choices are: allowed_ips, created, description, enabled, expires, hmac_digest, id, key, last_used, pepper_id, plaintext, user, user_id, version, write_enabled",
+  "expected_cause": "TokenTable lets the list be sorted by its token column, but token is a rendered column, not a database field, so the ordering cannot be resolved.",
+  "expected_fix_locations": [
+    "netbox/users/tables.py:TokenTable"
+  ],
+  "fix_in_traceback": false,
+  "source_paths": [
+    "netbox"
+  ],
+  "index_exclude": [],
+  "realistic_lines": []
+}

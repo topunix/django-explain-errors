@@ -1,0 +1,36 @@
+Traceback (most recent call last):
+  File "/etc/linkding/bookmarks/services/assets.py", line 189, in upload_asset
+    with gzip.open(filepath, "wb", compresslevel=9) as f:
+         ~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.13/gzip.py", line 66, in open
+    binary_file = GzipFile(filename, gz_mode, compresslevel)
+  File "/usr/local/lib/python3.13/gzip.py", line 203, in __init__
+    fileobj = self.myfileobj = builtins.open(filename, mode or 'rb')
+                               ~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^
+    UnicodeEncodeError: 'ascii' codec can't encode character '\xe9' in position 73: ordinal not in range(128)
+    2026-04-04 18:49:11,999 ERROR Internal Server Error: /bookmarks/action
+    Traceback (most recent call last):
+  File "/etc/linkding/.venv/lib/python3.13/site-packages/django/core/handlers/exception.py", line 55, in inner
+    response = get_response(request)
+  File "/etc/linkding/.venv/lib/python3.13/site-packages/django/core/handlers/base.py", line 198, in _get_response
+    response = wrapped_callback(request, *callback_args, **callback_kwargs)
+  File "/etc/linkding/.venv/lib/python3.13/site-packages/django/contrib/auth/decorators.py", line 59, in _view_wrapper
+    return view_func(request, *args, **kwargs)
+  File "/etc/linkding/bookmarks/views/bookmarks.py", line 319, in index_action
+    response = handle_action(request, query)
+  File "/etc/linkding/bookmarks/views/bookmarks.py", line 376, in handle_action
+    return upload_asset(request, request.POST["upload_asset"])
+  File "/etc/linkding/bookmarks/views/bookmarks.py", line 296, in upload_asset
+    asset_actions.upload_asset(bookmark, file)
+    ~~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^
+  File "/etc/linkding/bookmarks/services/assets.py", line 218, in upload_asset
+    raise e
+  File "/etc/linkding/bookmarks/services/assets.py", line 189, in upload_asset
+    with gzip.open(filepath, "wb", compresslevel=9) as f:
+         ~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.13/gzip.py", line 66, in open
+    binary_file = GzipFile(filename, gz_mode, compresslevel)
+  File "/usr/local/lib/python3.13/gzip.py", line 203, in __init__
+    fileobj = self.myfileobj = builtins.open(filename, mode or 'rb')
+                               ~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^
+UnicodeEncodeError: 'ascii' codec can't encode character '\xe9' in position 73: ordinal not in range(128)

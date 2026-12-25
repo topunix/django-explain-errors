@@ -1,0 +1,12 @@
+diff --git a/netbox/users/tables.py b/netbox/users/tables.py
+index fd6e050b9..0470fdd0d 100644
+--- a/netbox/users/tables.py
++++ b/netbox/users/tables.py
+@@ -24,6 +24,7 @@ class TokenTable(NetBoxTable):
+     token = columns.TemplateColumn(
+         verbose_name=_('token'),
+         template_code=TOKEN,
++        orderable=False,
+     )
+     enabled = columns.BooleanColumn(
+         verbose_name=_('Enabled')

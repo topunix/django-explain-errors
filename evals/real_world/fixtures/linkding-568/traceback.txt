@@ -1,0 +1,16 @@
+Traceback (most recent call last):
+  File "/opt/venv/lib/python3.10/site-packages/django/core/handlers/exception.py", line 56, in inner
+    response = get_response(request)
+  File "/opt/venv/lib/python3.10/site-packages/django/core/handlers/base.py", line 197, in _get_response
+    response = wrapped_callback(request, *callback_args, **callback_kwargs)
+  File "/opt/venv/lib/python3.10/site-packages/django/contrib/syndication/views.py", line 40, in __call__
+    feedgen = self.get_feed(obj, request)
+  File "/opt/venv/lib/python3.10/site-packages/django/contrib/syndication/views.py", line 191, in get_feed
+    description = self._get_dynamic_attr("item_description", item)
+  File "/opt/venv/lib/python3.10/site-packages/django/contrib/syndication/views.py", line 103, in _get_dynamic_attr
+    return attr(obj)
+  File "/etc/linkding/./bookmarks/feeds.py", line 35, in item_description
+    return sanitize(item.resolved_description)
+  File "/etc/linkding/./bookmarks/feeds.py", line 21, in sanitize
+    return ''.join(ch for ch in text if ch in valid_chars or unicodedata.category(ch)[0] != 'C')
+TypeError: 'NoneType' object is not iterable

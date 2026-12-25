@@ -1,0 +1,30 @@
+diff --git a/wagtail/admin/templates/wagtailadmin/home/user_objects_in_workflow_moderation.html b/wagtail/admin/templates/wagtailadmin/home/user_objects_in_workflow_moderation.html
+index dbca2dfac7..19de8a3108 100644
+--- a/wagtail/admin/templates/wagtailadmin/home/user_objects_in_workflow_moderation.html
++++ b/wagtail/admin/templates/wagtailadmin/home/user_objects_in_workflow_moderation.html
+@@ -37,7 +37,9 @@
+                                         {% locale_label_from_id obj.locale_id as locale_label %}
+                                         {% status locale_label classname="w-status--label" %}
+                                     {% endif %}
+-                                    {% include "wagtailadmin/pages/listing/_privacy_indicator.html" with page=obj %}
++                                    {% if is_page %}
++                                        {% include "wagtailadmin/pages/listing/_privacy_indicator.html" with page=obj %}
++                                    {% endif %}
+                                     {% include "wagtailadmin/pages/listing/_locked_indicator.html" with page=obj %}
+                                 </div>
+                             </td>
+diff --git a/wagtail/admin/templates/wagtailadmin/home/workflow_objects_to_moderate.html b/wagtail/admin/templates/wagtailadmin/home/workflow_objects_to_moderate.html
+index 05ed52a6c6..1e63ecc1cc 100644
+--- a/wagtail/admin/templates/wagtailadmin/home/workflow_objects_to_moderate.html
++++ b/wagtail/admin/templates/wagtailadmin/home/workflow_objects_to_moderate.html
+@@ -37,7 +37,9 @@
+                                         {% locale_label_from_id obj.locale_id as locale_label %}
+                                         {% status locale_label classname="w-status--label" %}
+                                     {% endif %}
+-                                    {% include "wagtailadmin/pages/listing/_privacy_indicator.html" with page=obj %}
++                                    {% if is_page %}
++                                        {% include "wagtailadmin/pages/listing/_privacy_indicator.html" with page=obj %}
++                                    {% endif %}
+                                     {% include "wagtailadmin/pages/listing/_locked_indicator.html" with page=obj %}
+                                 </div>
+                                 {% if actions %}

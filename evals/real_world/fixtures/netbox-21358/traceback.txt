@@ -1,0 +1,45 @@
+Traceback (most recent call last):
+  File "/opt/netbox/netbox/netbox/middleware.py", line 128, in __call__
+    username = request.META[self.header]
+               ^^^^^^^^^^^^^^^^^^^^^^^^^
+
+During handling of the above exception ('HTTP_REMOTE_USER'), another exception occurred:
+  File "/opt/netbox/venv/lib/python3.12/site-packages/django/core/handlers/exception.py", line 55, in inner
+    response = get_response(request)
+               ^^^^^^^^^^^^^^^^^^^^^
+  File "/opt/netbox/venv/lib/python3.12/site-packages/django/core/handlers/base.py", line 197, in _get_response
+    response = wrapped_callback(request, *callback_args, **callback_kwargs)
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/opt/netbox/venv/lib/python3.12/site-packages/django/views/generic/base.py", line 105, in view
+    return self.dispatch(request, *args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/opt/netbox/venv/lib/python3.12/site-packages/django/contrib/auth/mixins.py", line 73, in dispatch
+    return super().dispatch(request, *args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/opt/netbox/venv/lib/python3.12/site-packages/django/views/generic/base.py", line 144, in dispatch
+    return handler(request, *args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/opt/netbox/netbox/account/views.py", line 336, in get
+    table.configure(request)
+    ^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/opt/netbox/netbox/netbox/tables/tables.py", line 182, in configure
+    self.order_by = ordering
+    ^^^^^^^^^^^^^
+  File "/opt/netbox/venv/lib/python3.12/site-packages/django_tables2/tables.py", line 532, in order_by
+    self.data.order_by(self._order_by)
+    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/opt/netbox/venv/lib/python3.12/site-packages/django_tables2/data.py", line 214, in order_by
+    self.data = self.data.order_by(*order_by_accessors)
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/opt/netbox/venv/lib/python3.12/site-packages/django/db/models/query.py", line 1727, in order_by
+    obj.query.add_ordering(*field_names)
+    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/opt/netbox/venv/lib/python3.12/site-packages/django/db/models/sql/query.py", line 2305, in add_ordering
+    self.names_to_path(item.split(LOOKUP_SEP), self.model._meta)
+    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/opt/netbox/venv/lib/python3.12/site-packages/django/db/models/sql/query.py", line 1806, in names_to_path
+    raise FieldError(
+    ^
+
+Exception Type: FieldError at /user/api-tokens/
+Exception Value: Cannot resolve keyword 'token' into field. Choices are: allowed_ips, created, description, enabled, expires, hmac_digest, id, key, last_used, pepper_id, plaintext, user, user_id, version, write_enabled

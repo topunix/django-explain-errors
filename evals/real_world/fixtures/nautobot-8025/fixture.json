@@ -1,0 +1,23 @@
+{
+  "name": "nautobot-8025",
+  "repo_url": "https://github.com/nautobot/nautobot",
+  "license": "Apache-2.0",
+  "issue_url": "https://github.com/nautobot/nautobot/issues/8025",
+  "fix_url": "https://github.com/nautobot/nautobot/pull/8141",
+  "pre_fix_sha": "8bcdba0bb67742d64d0016a8b032f575bb11677c",
+  "fix_sha": "98fab61f4941fafc39ba5fb99fd81c7e86fbcedc",
+  "expected_exception": "KeyError",
+  "exception_message": "<Relationship: IPv4 to IPv6 Prefix Mapping>",
+  "expected_cause": "For a symmetric one-to-one relationship the related object is stored under the peer side, but the code then reads it back under a different side, where the key does not exist.",
+  "expected_fix_locations": [
+    "nautobot/extras/models/relationships.py:get_relationships_with_related_objects"
+  ],
+  "fix_in_traceback": true,
+  "source_paths": [
+    "nautobot"
+  ],
+  "index_exclude": [],
+  "realistic_lines": [
+    "RelationshipSideChoices.SIDE_PEER"
+  ]
+}
