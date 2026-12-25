@@ -628,6 +628,7 @@ This walks your project, chunks Python files by top-level function/class
 (and other text files by fixed-size line windows), embeds each chunk through the configured embeddings provider (or on this machine with the
 [local backend](#local-embeddings)), and writes them to a local index file. Re-run it
 whenever your source changes meaningfully. Indexing is not automatic.
+A chunk longer than 8,000 characters, such as a very large class, is split into smaller ones.
 Rebuilding is idempotent: it builds into a temp file and atomically replaces
 the previous index.
 
