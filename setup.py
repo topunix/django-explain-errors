@@ -32,7 +32,7 @@ setup(
     },
     url='https://github.com/topunix/django-explain-errors',
     author='topunix',
-    author_email='topunixguy@gmail.com',
+    author_email='833824+topunix@users.noreply.github.com',
     license='MIT',
     classifiers=[
         'Development Status :: 4 - Beta',
