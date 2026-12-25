@@ -382,6 +382,7 @@ three files: `fixture.json`, `traceback.txt` and `fix.diff`. The fields of
 | `fix_in_traceback` | Whether the traceback names the file of any expected fix location. |
 | `source_paths` | The directories to index. |
 | `index_exclude` | Files or globs under `source_paths` to leave out of the index. `*` also matches `/`. |
+| `realistic_lines` | Lines the fix adds that a reviewer accepted as realistic (see "The audit" below), each exactly as the diff adds it, without the surrounding whitespace. Often empty: `[]`. |
 
 Every path is relative to the root of the checkout. `load_fixtures()` in
 `real_world/loader.py` checks all of this and rejects a fixture that breaks a
@@ -419,23 +420,43 @@ contain a fix or a traceback.
 
 **The audit.** `python evals/real_world/audit.py NAME` looks for source that
 gives away the answer, the same problem as in "Fixture authoring rules" above.
-It scans every file under `source_paths` minus `index_exclude`:
+It first prints the last non-empty line of `traceback.txt`: a scrubbed
+traceback can still end in a log line that does not belong to it, so check that
+it is the exception. It then scans every file under `source_paths` minus
+`index_exclude`:
 
 | Finding | Meaning | Exit code |
 |---|---|---|
 | `LEAK` | A line contains a line that the fix adds, or the fix commit's hash (seven characters or more). | non-zero |
+| `REALISTIC` | A line would be a `LEAK` only because of lines listed in `realistic_lines`. | no effect |
 | `HINT` | A line refers to the issue or the fix by number or URL. | no effect |
-| `INVALID` | `fix.diff` does not apply to the checkout, or a fix location or source path is not in it. | non-zero |
+| `INVALID` | `fix.diff` does not apply to the checkout, a fix location or source path is not in it, or a line in `realistic_lines` would make no source line a `LEAK`. | non-zero |
 
+- Findings that differ only in where they are, if there are more than three,
+  are printed once, with the count and the first three places. `--verbose`
+  lists every place.
 - Added lines shorter than 20 characters are not searched for, and neither are
   lines without a letter or digit. In Django's own source, more than half of
   the lines below that length occur more than once, so a match means nothing.
-  Most of the longer ones occur once.
+  Most of the longer ones occur once. Such a line has nothing to accept, so
+  listing it is `INVALID`.
 - A source line that the fix removes is never a `LEAK`. It is the bug itself,
   or code that the fix only moves or indents.
-- An ordinary line that the fix happens to repeat, such as a common import, is
-  also reported. The audit cannot tell it from a leak.
+- The fix commit's hash is always a `LEAK`.
 
-Third-party source is never edited, so there are two remedies: add the file to
-`index_exclude`, or drop the fixture. Drop it if the finding is in the file the
-fix is in, because without that file the fixture tests nothing.
+**Remedies for a `LEAK`.** Third-party source is never edited. There are three
+remedies:
+
+1. **Accept the line as realistic**, by adding it to `realistic_lines`. This is
+   for ordinary code that the project has for its own reasons and that the fix
+   happens to repeat, such as an import that other modules use or a guard that
+   sibling views have. `docs/roadmap.md` keeps such code, because it is
+   legitimate grounding. Review every place first (`--verbose`): the entry
+   accepts the line wherever it appears. Do not accept a line that states this
+   bug's fix, such as a commented-out correct line or a comment describing the
+   bug.
+2. **Exclude the file**, by adding it to `index_exclude`. This is for a file
+   that states the fix and that the fixture can do without, such as a test, a
+   document or a changelog.
+3. **Drop the fixture.** This is for a leak that cannot be accepted and is in
+   the file the fix is in, because without that file the fixture tests nothing.
