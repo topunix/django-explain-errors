@@ -929,6 +929,16 @@ class AuditTest(SourceRepositoryTestCase):
         self.assertEqual(first, "traceback.txt ends with: [INFO] worker restarted")
         self.assertTrue(second.startswith("LEAK "), second)
 
+    def test_line_drift_is_shown_and_does_not_fail(self):
+        code, output = self.run_main(pre_fix_sha=self.sha)
+        self.assertEqual(code, 0)
+        summary = "1 of 2 frames are in the project; 1 of 1 recorded lines match its source"
+        self.assertEqual(output.splitlines()[-1], summary)
+        traceback = TRACEBACK.replace("line 3", "line 2")
+        code, output = self.run_main(pre_fix_sha=self.sha, traceback=traceback)
+        self.assertEqual(code, 0)
+        self.assertIn("DRIFT src/shop/views.py:2: the traceback has 'return order.title', ", output)
+
     def test_run_as_a_script(self):
         result = subprocess.run(
             [sys.executable, audit.__file__, "no_such_fixture"],

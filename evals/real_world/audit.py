@@ -3,13 +3,13 @@
 
     python evals/real_world/audit.py NAME
 
-fetches the fixture's source and prints what it finds. It exits non-zero on
-a LEAK or INVALID finding. What to do about a finding is in "Real-world fixtures" in
-evals/METHODOLOGY.md. The source is read, never run.
+fetches the fixture's source and prints what it finds, then how the traceback
+fits that source. It exits non-zero on a LEAK or INVALID finding. What to do
+about a finding is in "Real-world fixtures" in evals/METHODOLOGY.md. The source
+is read, never run.
 """
 import argparse
 import ast
-import os
 import re
 import sys
 from collections import namedtuple
@@ -21,6 +21,12 @@ if str(REPO_ROOT) not in sys.path:  # run as a script
     sys.path.insert(0, str(REPO_ROOT))
 
 from evals.real_world.fetch import CHECKOUTS_DIR, FetchError, fetch_source, run_git  # noqa: E402
+from evals.real_world.frames import (  # noqa: E402
+    check_lines,
+    describe_frames,
+    map_frames,
+    project_files,
+)
 from evals.real_world.loader import (  # noqa: E402
     FIXTURES_DIR,
     FixtureError,
@@ -55,19 +61,11 @@ def audit(fixture, checkout):
 
 
 def source_files(fixture, checkout):
-    """The files to index: those under source_paths, minus index_exclude. Paths
-    are relative to `checkout`, with forward slashes.
-    """
-    files = set()
-    for source_path in fixture.source_paths:
-        for root, directories, names in os.walk(checkout / source_path):
-            if ".git" in directories:
-                directories.remove(".git")
-            files.update((Path(root) / name).relative_to(checkout).as_posix() for name in names)
-    return sorted(
-        path for path in files
+    """The files to index: the project_files(), minus index_exclude."""
+    return [
+        path for path in project_files(fixture, checkout)
         if not any(fnmatchcase(path, pattern) for pattern in fixture.index_exclude)
-    )
+    ]
 
 
 def _check_diff(fixture, checkout):
@@ -174,6 +172,11 @@ def _has_hash(line, sha):
     return any(sha.startswith(digits) for digits in re.findall(r"\b[0-9a-f]{7,40}\b", line))
 
 
+def fails(findings):
+    """Whether any of `findings` rules the fixture out."""
+    return any(finding.kind in ("LEAK", "INVALID") for finding in findings)
+
+
 def report(findings, verbose=False):
     """Yield the lines to print. Findings that differ only in where they are,
     if there are more than PLACES_SHOWN, are printed once with their places.
@@ -210,7 +213,10 @@ def main(argv=None, fixtures_dir=FIXTURES_DIR, checkouts_dir=CHECKOUTS_DIR):
     for line in report(findings, args.verbose):
         print(line)
     print(f"{args.name}: {len(findings)} finding(s) in {len(source_files(fixture, checkout))} files")
-    return int(any(finding.kind in ("LEAK", "INVALID") for finding in findings))
+    mapped = map_frames(fixture, checkout)
+    for line in describe_frames(mapped, check_lines(mapped, checkout)):
+        print(line)
+    return int(fails(findings))
 
 
 if __name__ == "__main__":
