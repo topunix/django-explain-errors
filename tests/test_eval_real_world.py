@@ -675,10 +675,11 @@ class AuditTest(SourceRepositoryTestCase):
      return order.title
 """
 
-    def run_realistic(self, *realistic_lines, **changes):
+    def run_realistic(self, *realistic_lines, options=(), **changes):
         self.git("add", "--all")
         self.git("commit", "--quiet", "--allow-empty", "--message=x")
         return self.run_main(
+            *options,
             pre_fix_sha=self.git("rev-parse", "HEAD"),
             fix_diff=self.TWO_LINE_DIFF,
             realistic_lines=realistic_lines,
@@ -758,14 +759,7 @@ class AuditTest(SourceRepositoryTestCase):
     def test_verbose_lists_every_place(self):
         for name in "abcde":
             self.write(f"src/shop/{name}.py", self.IMPORT + "\n")
-        self.git("add", "--all")
-        self.git("commit", "--quiet", "--message=x")
-        code, output = self.run_main(
-            "--verbose",
-            pre_fix_sha=self.git("rev-parse", "HEAD"),
-            fix_diff=self.TWO_LINE_DIFF,
-            realistic_lines=[self.IMPORT],
-        )
+        code, output = self.run_realistic(self.IMPORT, options=["--verbose"])
         self.assertEqual(code, 0)
         self.assertIn("REALISTIC 5 places: ", output)
         for name in "abcde":

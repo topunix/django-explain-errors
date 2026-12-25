@@ -121,8 +121,7 @@ def _scan(fixture, checkout):
         line for line in added if len(line) >= MIN_LEAK_LENGTH and re.search(r"\w", line)
     )
     reference = _reference_pattern(fixture)
-    accepted = set(fixture.realistic_lines)
-    unmatched = set(accepted)
+    unmatched = set(fixture.realistic_lines)
     for path in source_files(fixture, checkout):
         text = (checkout / path).read_text(encoding="utf-8", errors="ignore")
         for number, line in enumerate(text.split("\n"), 1):
@@ -131,22 +130,29 @@ def _scan(fixture, checkout):
             # indents.
             matched = [] if line.strip() in removed else [leak for leak in leaks if leak in line]
             unmatched.difference_update(matched)
-            has_hash = _has_hash(line, fixture.fix_sha)
-            # REALISTIC only if nothing else makes this source line a LEAK.
-            is_leak = has_hash or not accepted.issuperset(matched)
-            for leak in matched:
-                message = f"has a line the fix adds: {leak}"
-                if leak not in accepted:
-                    yield Finding("LEAK", where, message)
-                elif not is_leak:
-                    yield Finding("REALISTIC", where, message)
-            if has_hash:
-                yield Finding("LEAK", where, f"has the fix commit's hash: {line.strip()[:200]}")
+            yield from _leak_findings(fixture, where, line, matched)
             if reference.search(line):
                 yield Finding("HINT", where, f"refers to the issue or fix: {line.strip()[:200]}")
     for line in sorted(unmatched):
         message = f"no source line would be a LEAK for it: {line[:200]}"
         yield Finding("INVALID", "realistic_lines", message)
+
+
+def _leak_findings(fixture, where, line, matched):
+    """Yield the LEAK and REALISTIC findings for one source line, which contains
+    the `matched` lines of the fix.
+    """
+    has_hash = _has_hash(line, fixture.fix_sha)
+    # REALISTIC only if nothing else makes this source line a LEAK.
+    is_leak = has_hash or not set(fixture.realistic_lines).issuperset(matched)
+    for leak in matched:
+        message = f"has a line the fix adds: {leak}"
+        if leak not in fixture.realistic_lines:
+            yield Finding("LEAK", where, message)
+        elif not is_leak:
+            yield Finding("REALISTIC", where, message)
+    if has_hash:
+        yield Finding("LEAK", where, f"has the fix commit's hash: {line.strip()[:200]}")
 
 
 def _reference_pattern(fixture):
