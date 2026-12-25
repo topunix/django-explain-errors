@@ -27,7 +27,9 @@ from evals.real_world.index import IndexBuildError, get_index, index_settings
 from evals.real_world.loader import RealWorldFixture
 from evals.real_world.replay import build_exception, record_call, recorded_text
 from explain_errors.middleware import ExplainErrorsMiddleware
+from explain_errors.rag.indexer import MAX_CHUNK_CHARS
 from explain_errors.rag.retriever import build_query_text, extract_project_frames
+from explain_errors.rag.store import VectorStore
 from tests import test_eval_real_world
 from tests._eval_real_world_e2e_runner import fake_client
 from tests.test_eval_real_world import (
@@ -432,6 +434,36 @@ class IndexTest(ClientTestCase):
         for model, price in (("text-embedding-3-small", 0.02), ("unknown", 0.13)):
             with self.subTest(model), override_settings(EXPLAIN_ERRORS_RAG_EMBED_MODEL=model):
                 self.assertAlmostEqual(self.get_index()[0].cost, size / 3 / 1e6 * price, places=12)
+
+    def test_the_chunks_are_the_stored_rows(self):
+        body = "".join(f"    field_{n} = {'x' * 60!r}\n" for n in range(300))
+        self.write(
+            "src/shop/big.py", f"class Big:\n{body}    password = 'hunter2'\n\n\ndef small():\n    pass\n"
+        )
+        self.sha = self.commit()
+        with patch.object(index_module, "_chunks", wraps=index_module._chunks) as counted:
+            info, _ = self.get_index()
+        [files] = counted.call_args.args
+        chunks = index_module._chunks(files)
+        with VectorStore(str(info.path)) as store:
+            stored = store.query([0.1, 0.2, 0.3], len(chunks) + 1)
+        self.assertCountEqual(
+            chunks,
+            [(r["file_path"], r["start_line"], r["end_line"], r["chunk_text"]) for r in stored],
+        )
+        self.assertEqual(info.chunks, len(stored))
+        self.assertGreater(sum(path.endswith("/big.py") for path, *_ in chunks), 2)
+        self.assertLessEqual(max(len(text) for *_, text in chunks), MAX_CHUNK_CHARS)
+        self.assertNotIn("hunter2", str(chunks))
+
+    def test_local_embeddings_cost_nothing(self):
+        with override_settings(EXPLAIN_ERRORS_RAG_EMBED_BACKEND="local"), patch.object(
+            index_module, "MAX_INDEX_COST", 0
+        ), patch.object(index_module, "build_index") as build:
+            info, output = self.get_index()
+        build.assert_called_once_with()
+        self.assertEqual(info.cost, 0)
+        self.assertIn("estimated cost $0.0000", output)
 
     def test_nothing_to_index(self):
         with self.assertRaisesRegex(IndexBuildError, "nothing to index"):
