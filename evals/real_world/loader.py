@@ -4,7 +4,7 @@ The format is described in "Real-world fixtures" in evals/METHODOLOGY.md.
 """
 import json
 import re
-from dataclasses import dataclass, fields
+from dataclasses import MISSING, dataclass, fields
 from pathlib import Path
 
 from evals.real_world.tracebacks import (
@@ -19,6 +19,13 @@ from evals.real_world.tracebacks import (
 FIXTURES_DIR = Path(__file__).resolve().parent / "fixtures"
 
 LICENSES = ("MIT", "BSD-2-Clause", "BSD-3-Clause", "Apache-2.0")
+
+# Directories left out of the index, at any depth: those the package leaves out by
+# default, tests and translations.
+DEFAULT_EXCLUDE_DIRS = (
+    "migrations", "venv", ".venv", "env", "node_modules", "static", "media", ".git",
+    "test", "tests", "locale",
+)
 
 
 class FixtureError(ValueError):
@@ -51,11 +58,15 @@ class RealWorldFixture:
     # From traceback.txt and fix.diff, not fixture.json.
     traceback: str
     fix_diff: str
+    # Optional in fixture.json. Replaces the default.
+    index_exclude_dirs: tuple = DEFAULT_EXCLUDE_DIRS
 
 
 _FILES = {"traceback": "traceback.txt", "fix_diff": "fix.diff"}
 _JSON_FIELDS = {field.name: field.type for field in fields(RealWorldFixture)
                 if field.name not in _FILES}
+_OPTIONAL_FIELDS = {field.name for field in fields(RealWorldFixture)
+                    if field.default is not MISSING}
 
 
 def load_fixtures(fixtures_dir=FIXTURES_DIR):
@@ -96,8 +107,8 @@ def _read_text(directory, filename):
 
 
 def _read_json(directory):
-    """fixture.json as keyword arguments, with every field there and of the
-    right type.
+    """fixture.json as keyword arguments, with every required field there and
+    each of the right type.
     """
     try:
         values = json.loads(_read_text(directory, "fixture.json"))
@@ -105,12 +116,13 @@ def _read_json(directory):
         raise _error(directory, ("fixture.json", exc)) from None
     if not isinstance(values, dict):
         raise _error(directory, ("fixture.json", "not an object"))
-    if values.keys() != _JSON_FIELDS.keys():
-        differing = ", ".join(sorted(values.keys() ^ _JSON_FIELDS.keys()))
-        problem = f"missing or unknown fields: {differing}"
+    missing = _JSON_FIELDS.keys() - _OPTIONAL_FIELDS - values.keys()
+    unknown = values.keys() - _JSON_FIELDS.keys()
+    if missing or unknown:
+        problem = f"missing or unknown fields: {', '.join(sorted(missing | unknown))}"
         raise _error(directory, ("fixture.json", problem))
-    for field, kind in _JSON_FIELDS.items():
-        value = values[field]
+    for field, value in values.items():
+        kind = _JSON_FIELDS[field]
         if kind is tuple:
             if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
                 raise _error(directory, (field, "not a list of strings"))
@@ -153,6 +165,9 @@ def _problems(fixture, directory_name):
         for path in paths:
             if not _stays_inside(path):
                 yield field, f"{path!r} is not a path inside the checkout"
+    for name in fixture.index_exclude_dirs:
+        if not re.fullmatch(r"[^\\/]+", name):
+            yield "index_exclude_dirs", f"{name!r} is not the name of a directory"
 
     added, _ = diff_lines(fixture.fix_diff)
     for line in fixture.realistic_lines:

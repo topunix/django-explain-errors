@@ -61,10 +61,13 @@ def audit(fixture, checkout):
 
 
 def source_files(fixture, checkout):
-    """The files to index: the project_files(), minus index_exclude."""
+    """The files to index: the project_files(), minus index_exclude_dirs and
+    index_exclude.
+    """
     return [
         path for path in project_files(fixture, checkout)
-        if not any(fnmatchcase(path, pattern) for pattern in fixture.index_exclude)
+        if not set(fixture.index_exclude_dirs).intersection(path.split("/")[:-1])
+        and not any(fnmatchcase(path, pattern) for pattern in fixture.index_exclude)
     ]
 
 

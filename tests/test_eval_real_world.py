@@ -18,6 +18,7 @@ from unittest.mock import patch
 from evals.real_world import audit
 from evals.real_world.fetch import CHECKOUTS_DIR, FetchError, fetch_source
 from evals.real_world.loader import (
+    DEFAULT_EXCLUDE_DIRS,
     FIXTURES_DIR,
     FixtureError,
     RealWorldFixture,
@@ -29,6 +30,7 @@ from evals.real_world.tracebacks import (
     parse_traceback,
     scrub_traceback,
 )
+from explain_errors.rag.indexer import DEFAULT_EXCLUDE
 
 TRACEBACK = """\
 Traceback (most recent call last):
@@ -170,6 +172,19 @@ class LoaderTest(unittest.TestCase):
             with self.subTest(field):
                 self.write(**{field: value})
                 self.assert_rejected(field)
+
+    def test_index_exclude_dirs(self):
+        self.write()
+        self.assertEqual(load_fixtures(self.fixtures_dir)[0].index_exclude_dirs, DEFAULT_EXCLUDE_DIRS)
+        self.write(index_exclude_dirs=[])
+        self.assertEqual(load_fixtures(self.fixtures_dir)[0].index_exclude_dirs, ())
+        for value in ("tests", [1], ["src/tests"], [""]):
+            with self.subTest(value):
+                self.write(index_exclude_dirs=value)
+                self.assert_rejected("index_exclude_dirs")
+
+    def test_the_package_leaves_out_nothing_more(self):
+        self.assertLessEqual(set(DEFAULT_EXCLUDE), set(DEFAULT_EXCLUDE_DIRS))
 
     def test_the_exception_message_is_the_tracebacks(self):
         multi_line = 'relation "shop_order" does not exist\nLINE 1: SELECT 1\n               ^'
@@ -701,6 +716,15 @@ class AuditTest(SourceRepositoryTestCase):
         self.assertEqual(
             self.audit(), [("LEAK", "src/shop/a.txt:1"), ("LEAK", "src/shop/b.txt:1")]
         )
+
+    def test_directories_that_are_not_indexed(self):
+        self.write("src/shop/tests/test_views.py", self.LEAK)
+        self.assertEqual(self.audit(), [])
+        leak = ("LEAK", "src/shop/tests/test_views.py:1")
+        self.assertEqual(self.audit(index_exclude_dirs=("migrations",)), [leak])
+        # Only directories, not files of the same name.
+        self.write("src/shop/static", self.LEAK)
+        self.assertEqual(self.audit(), [("LEAK", "src/shop/static:1")])
 
     def test_a_reference_to_the_issue_or_fix_is_a_hint(self):
         references = (
