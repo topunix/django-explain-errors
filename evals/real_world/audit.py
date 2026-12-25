@@ -85,7 +85,7 @@ def _check_fix_locations(fixture, checkout):
         path, _, name = location.partition(":")
         if not (checkout / path).is_file():
             yield Finding("INVALID", "expected_fix_locations", f"no file {path}")
-        elif name and not _defines(checkout / path, name):
+        elif name and not definitions_named(checkout / path, name):
             yield Finding("INVALID", "expected_fix_locations", f"no {name} in {path}")
 
 
@@ -107,21 +107,26 @@ def _check_innermost_frame(fixture, checkout):
         )
 
 
-def _defines(path, name):
-    """Whether the Python file at `path` defines a function or class `name`,
-    at any depth. A method may be given as "method" or "Class.method".
+def definitions_named(path, name):
+    """The syntax tree nodes of the functions and classes called `name` in the
+    Python file at `path`, at any depth. A method may be given as "method" or
+    "Class.method". If one has exactly this name, "method" at the top level for
+    example, those in a class are not meant.
     """
     try:
         tree = ast.parse(path.read_bytes())
     except (SyntaxError, ValueError):
-        return False
-    return any(f".{defined}".endswith(f".{name}") for defined in _definitions(tree))
+        return []
+    definitions = list(_definitions(tree))
+    return [node for defined, node in definitions if defined == name] or [
+        node for defined, node in definitions if defined.endswith(f".{name}")
+    ]
 
 
 def _definitions(node, prefix=""):
     for child in ast.iter_child_nodes(node):
         if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            yield prefix + child.name
+            yield prefix + child.name, child
             yield from _definitions(child, f"{prefix}{child.name}.")
         else:
             yield from _definitions(child, prefix)
@@ -131,19 +136,14 @@ def _scan(fixture, checkout):
     """Yield a Finding for each line of the indexed source that gives away the
     fix or refers to it, and for each realistic line that no source line has.
     """
-    added, removed = diff_lines(fixture.fix_diff)
-    leaks = sorted(
-        line for line in added if len(line) >= MIN_LEAK_LENGTH and re.search(r"\w", line)
-    )
+    find_fix_lines = fix_line_finder(fixture)
     reference = _reference_pattern(fixture)
     unmatched = set(fixture.realistic_lines)
     for path in source_files(fixture, checkout):
         text = (checkout / path).read_text(encoding="utf-8", errors="ignore")
         for number, line in enumerate(text.split("\n"), 1):
             where = f"{path}:{number}"
-            # A line the diff removes is the bug, or code the fix only moves or
-            # indents.
-            matched = [] if line.strip() in removed else [leak for leak in leaks if leak in line]
+            matched = find_fix_lines(line)
             unmatched.difference_update(matched)
             yield from _leak_findings(fixture, where, line, matched)
             if reference.search(line):
@@ -151,6 +151,23 @@ def _scan(fixture, checkout):
     for line in sorted(unmatched):
         message = f"no source line would be a LEAK for it: {line[:200]}"
         yield Finding("INVALID", "realistic_lines", message)
+
+
+def fix_line_finder(fixture):
+    """A function that takes a line of source and returns the lines of the fix
+    that it contains, realistic ones too.
+    """
+    added, removed = diff_lines(fixture.fix_diff)
+    leaks = sorted(
+        line for line in added if len(line) >= MIN_LEAK_LENGTH and re.search(r"\w", line)
+    )
+
+    def find_fix_lines(line):
+        # A line the diff removes is the bug, or code the fix only moves or
+        # indents.
+        return [] if line.strip() in removed else [leak for leak in leaks if leak in line]
+
+    return find_fix_lines
 
 
 def _leak_findings(fixture, where, line, matched):
