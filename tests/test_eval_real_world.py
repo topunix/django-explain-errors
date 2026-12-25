@@ -60,6 +60,7 @@ FIXTURE = {
     "fix_in_traceback": True,
     "source_paths": ["src/shop"],
     "index_exclude": [],
+    "realistic_lines": [],
 }
 
 
@@ -155,6 +156,8 @@ class LoaderTest(unittest.TestCase):
             ("fix_in_traceback", "true"),
             ("source_paths", "src"),
             ("index_exclude", [1]),
+            ("realistic_lines", "return render_empty_order_page(request)"),
+            ("realistic_lines", [1]),
             ("expected_cause", ""),
             ("name", "another_name"),
         ):
@@ -174,6 +177,15 @@ class LoaderTest(unittest.TestCase):
             with self.subTest(field=field, value=value):
                 self.write(**{field: value})
                 self.assert_rejected(field)
+
+    def test_realistic_lines_are_added_lines_of_the_fix(self):
+        line = "return render_empty_order_page(request)"
+        self.write(realistic_lines=[line])
+        self.assertEqual(load_fixtures(self.fixtures_dir)[0].realistic_lines, (line,))
+        for other in ("return order.title", "    " + line, line[:-1], "not in the diff at all"):
+            with self.subTest(other):
+                self.write(realistic_lines=[line, other])
+                self.assert_rejected("realistic_lines")
 
     def test_traceback_without_the_header(self):
         self.write(traceback=TRACEBACK.partition("\n")[2])
@@ -626,14 +638,14 @@ class AuditTest(SourceRepositoryTestCase):
     def test_a_missing_source_path_fails(self):
         self.assertEqual(self.audit(source_paths=("src/shpo",)), [("INVALID", "source_paths")])
 
-    def run_main(self, **changes):
+    def run_main(self, *options, **changes):
         """main()'s exit code and output. The loader only accepts GitHub URLs,
         so it is replaced.
         """
         output = io.StringIO()
         with patch.object(audit, "load_fixture", return_value=self.fixture(**changes)), \
                 contextlib.redirect_stdout(output):
-            code = audit.main(["acme_no_orders"], checkouts_dir=self.checkouts_dir)
+            code = audit.main(["acme_no_orders", *options], checkouts_dir=self.checkouts_dir)
         return code, output.getvalue()
 
     def test_exit_codes(self):
@@ -647,6 +659,105 @@ class AuditTest(SourceRepositoryTestCase):
         self.assertEqual(code, 1)
         self.assertIn("LEAK src/shop/leak.txt:1: ", output)
         self.assertEqual(self.run_main(pre_fix_sha=self.sha, fix_diff="")[0], 1)
+
+    IMPORT = "from shop.pages import render_empty_order_page"
+    RETURN = "return render_empty_order_page(request)"
+    TWO_LINE_DIFF = """\
+--- a/src/shop/views.py
++++ b/src/shop/views.py
+@@ -1,3 +1,7 @@
++from shop.pages import render_empty_order_page
++
+ def latest_order(request):
+     order = find_latest_order(request)
++    if order is None:
++        return render_empty_order_page(request)
+     return order.title
+"""
+
+    def run_realistic(self, *realistic_lines, **changes):
+        self.git("add", "--all")
+        self.git("commit", "--quiet", "--allow-empty", "--message=x")
+        return self.run_main(
+            pre_fix_sha=self.git("rev-parse", "HEAD"),
+            fix_diff=self.TWO_LINE_DIFF,
+            realistic_lines=realistic_lines,
+            **changes,
+        )
+
+    def test_a_realistic_line_does_not_fail(self):
+        self.write("src/shop/other.py", self.IMPORT + "\n")
+        code, output = self.run_realistic(self.IMPORT)
+        self.assertEqual(code, 0)
+        self.assertIn("REALISTIC src/shop/other.py:1: ", output)
+        self.assertNotIn("LEAK", output)
+
+    def test_an_unlisted_line_still_fails(self):
+        self.write("src/shop/other.py", self.IMPORT + "\n# " + self.RETURN + "\n")
+        code, output = self.run_realistic(self.IMPORT)
+        self.assertEqual(code, 1)
+        self.assertIn("REALISTIC src/shop/other.py:1: ", output)
+        self.assertIn("LEAK src/shop/other.py:2: ", output)
+
+    def test_a_source_line_that_is_a_leak_anyway_is_not_realistic(self):
+        self.write("src/shop/a.py", f"# {self.IMPORT}; {self.RETURN}\n")
+        self.write("src/shop/b.py", f"{self.IMPORT}  # {'b' * 40}\n")
+        code, output = self.run_realistic(self.IMPORT)
+        self.assertEqual(code, 1)
+        self.assertNotIn("REALISTIC", output)
+        self.assertNotIn("INVALID", output)
+        self.assertIn("LEAK src/shop/a.py:1: has a line the fix adds: " + self.RETURN, output)
+        self.assertIn("LEAK src/shop/b.py:1: has the fix commit's hash: ", output)
+
+    def test_a_realistic_line_that_matches_nothing_is_invalid(self):
+        self.write("src/shop/other.py", self.IMPORT + "\n")
+        for stale, changes in (
+            (self.RETURN, {}),
+            # Too short to be searched for.
+            ("if order is None:", {}),
+            # Only in a file that is not indexed.
+            (self.IMPORT, {"index_exclude": ["src/shop/other.py"]}),
+        ):
+            with self.subTest(stale):
+                code, output = self.run_realistic(stale, **changes)
+                self.assertEqual(code, 1)
+                self.assertIn("INVALID realistic_lines: ", output)
+                self.assertIn(stale, output)
+
+    def test_findings_in_many_places_are_printed_once(self):
+        for name in "abcde":
+            self.write(f"src/shop/{name}.py", self.IMPORT + "\n")
+        self.write("src/shop/few.py", f"# {self.RETURN}\n" * 3)
+        code, output = self.run_realistic()
+        self.assertEqual(code, 1)
+        self.assertIn(
+            f"LEAK 5 places: has a line the fix adds: {self.IMPORT}\n"
+            "  src/shop/a.py:1\n  src/shop/b.py:1\n  src/shop/c.py:1\n"
+            "  and 2 more (--verbose lists them)\n",
+            output,
+        )
+        self.assertEqual(output.count(self.IMPORT), 1)
+        self.assertNotIn("src/shop/d.py", output)
+        # Three places or fewer are printed one to a line, as before.
+        self.assertEqual(output.count("LEAK src/shop/few.py:"), 3)
+        self.assertIn(": 8 finding(s) in ", output)
+
+    def test_verbose_lists_every_place(self):
+        for name in "abcde":
+            self.write(f"src/shop/{name}.py", self.IMPORT + "\n")
+        self.git("add", "--all")
+        self.git("commit", "--quiet", "--message=x")
+        code, output = self.run_main(
+            "--verbose",
+            pre_fix_sha=self.git("rev-parse", "HEAD"),
+            fix_diff=self.TWO_LINE_DIFF,
+            realistic_lines=[self.IMPORT],
+        )
+        self.assertEqual(code, 0)
+        self.assertIn("REALISTIC 5 places: ", output)
+        for name in "abcde":
+            self.assertIn(f"  src/shop/{name}.py:1\n", output)
+        self.assertNotIn("more (--verbose", output)
 
     def test_run_as_a_script(self):
         result = subprocess.run(

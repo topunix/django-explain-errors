@@ -4,7 +4,7 @@
     python evals/real_world/audit.py NAME
 
 fetches the fixture's source and prints what it finds. It exits non-zero on
-anything but a HINT. What to do about a finding is in "Real-world fixtures" in
+a LEAK or INVALID finding. What to do about a finding is in "Real-world fixtures" in
 evals/METHODOLOGY.md. The source is read, never run.
 """
 import argparse
@@ -21,7 +21,12 @@ if str(REPO_ROOT) not in sys.path:  # run as a script
     sys.path.insert(0, str(REPO_ROOT))
 
 from evals.real_world.fetch import CHECKOUTS_DIR, FetchError, fetch_source, run_git  # noqa: E402
-from evals.real_world.loader import FIXTURES_DIR, FixtureError, load_fixture  # noqa: E402
+from evals.real_world.loader import (  # noqa: E402
+    FIXTURES_DIR,
+    FixtureError,
+    diff_lines,
+    load_fixture,
+)
 
 # An added line shorter than this is not searched for. In Django's own source,
 # more than half of the lines below this length occur more than once ("else:",
@@ -30,9 +35,13 @@ from evals.real_world.loader import FIXTURES_DIR, FixtureError, load_fixture  # 
 # finding costs an index_exclude entry, a missed leak costs the result.
 MIN_LEAK_LENGTH = 20
 
-# kind is LEAK (the source states the fix), HINT (it points at the issue or the
-# fix) or INVALID (the fixture does not match its source).
+# kind is LEAK (the source states the fix), REALISTIC (it has a line of the fix
+# that was accepted), HINT (it points at the issue or the fix) or INVALID (the
+# fixture does not match its source). Only LEAK and INVALID fail the audit.
 Finding = namedtuple("Finding", ["kind", "where", "message"])
+
+# How many places are printed for one finding that has more than this many.
+PLACES_SHOWN = 3
 
 
 def audit(fixture, checkout):
@@ -59,28 +68,6 @@ def source_files(fixture, checkout):
         path for path in files
         if not any(fnmatchcase(path, pattern) for pattern in fixture.index_exclude)
     )
-
-
-def diff_lines(diff):
-    """The lines `diff` adds and the lines it removes, as two sets, stripped."""
-    added, removed = set(), set()
-    old_left = new_left = 0  # lines left in the current hunk
-    for line in diff.split("\n"):
-        if old_left <= 0 and new_left <= 0:
-            # Between hunks, where "+++ b/path" is not an added line.
-            hunk = re.match(r"@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@", line)
-            if hunk:
-                old_left, new_left = (int(count or 1) for count in hunk.groups())
-        elif line.startswith("+"):
-            added.add(line[1:].strip())
-            new_left -= 1
-        elif line.startswith("-"):
-            removed.add(line[1:].strip())
-            old_left -= 1
-        elif not line.startswith("\\"):  # "\ No newline at end of file"
-            old_left -= 1
-            new_left -= 1
-    return added, removed
 
 
 def _check_diff(fixture, checkout):
@@ -127,27 +114,39 @@ def _definitions(node, prefix=""):
 
 def _scan(fixture, checkout):
     """Yield a Finding for each line of the indexed source that gives away the
-    fix or refers to it.
+    fix or refers to it, and for each realistic line that no source line has.
     """
     added, removed = diff_lines(fixture.fix_diff)
     leaks = sorted(
         line for line in added if len(line) >= MIN_LEAK_LENGTH and re.search(r"\w", line)
     )
     reference = _reference_pattern(fixture)
+    accepted = set(fixture.realistic_lines)
+    unmatched = set(accepted)
     for path in source_files(fixture, checkout):
         text = (checkout / path).read_text(encoding="utf-8", errors="ignore")
         for number, line in enumerate(text.split("\n"), 1):
             where = f"{path}:{number}"
             # A line the diff removes is the bug, or code the fix only moves or
             # indents.
-            if line.strip() not in removed:
-                for leak in leaks:
-                    if leak in line:
-                        yield Finding("LEAK", where, f"has a line the fix adds: {leak[:200]}")
-            if _has_hash(line, fixture.fix_sha):
+            matched = [] if line.strip() in removed else [leak for leak in leaks if leak in line]
+            unmatched.difference_update(matched)
+            has_hash = _has_hash(line, fixture.fix_sha)
+            # REALISTIC only if nothing else makes this source line a LEAK.
+            is_leak = has_hash or not accepted.issuperset(matched)
+            for leak in matched:
+                message = f"has a line the fix adds: {leak[:200]}"
+                if leak not in accepted:
+                    yield Finding("LEAK", where, message)
+                elif not is_leak:
+                    yield Finding("REALISTIC", where, message)
+            if has_hash:
                 yield Finding("LEAK", where, f"has the fix commit's hash: {line.strip()[:200]}")
             if reference.search(line):
                 yield Finding("HINT", where, f"refers to the issue or fix: {line.strip()[:200]}")
+    for line in sorted(unmatched):
+        message = f"no source line would be a LEAK for it: {line[:200]}"
+        yield Finding("INVALID", "realistic_lines", message)
 
 
 def _reference_pattern(fixture):
@@ -169,9 +168,28 @@ def _has_hash(line, sha):
     return any(sha.startswith(digits) for digits in re.findall(r"\b[0-9a-f]{7,40}\b", line))
 
 
+def report(findings, verbose=False):
+    """Yield the lines to print. Findings that differ only in where they are,
+    if there are more than PLACES_SHOWN, are printed once with their places.
+    """
+    grouped = {}
+    for finding in findings:
+        grouped.setdefault((finding.kind, finding.message), []).append(finding.where)
+    for (kind, message), places in grouped.items():
+        if len(places) <= PLACES_SHOWN:
+            yield from (f"{kind} {where}: {message}" for where in places)
+            continue
+        yield f"{kind} {len(places)} places: {message}"
+        shown = places if verbose else places[:PLACES_SHOWN]
+        yield from (f"  {where}" for where in shown)
+        if len(places) > len(shown):
+            yield f"  and {len(places) - len(shown)} more (--verbose lists them)"
+
+
 def main(argv=None, fixtures_dir=FIXTURES_DIR, checkouts_dir=CHECKOUTS_DIR):
     parser = argparse.ArgumentParser(description="Audit the source of one real-world fixture.")
     parser.add_argument("name", metavar="NAME", help="a directory in evals/real_world/fixtures/")
+    parser.add_argument("--verbose", action="store_true", help="list every place of every finding")
     args = parser.parse_args(argv)
     try:
         fixture = load_fixture(fixtures_dir / args.name)
@@ -180,10 +198,10 @@ def main(argv=None, fixtures_dir=FIXTURES_DIR, checkouts_dir=CHECKOUTS_DIR):
         sys.exit(str(exc))
 
     findings = audit(fixture, checkout)
-    for finding in findings:
-        print(f"{finding.kind} {finding.where}: {finding.message}")
+    for line in report(findings, args.verbose):
+        print(line)
     print(f"{args.name}: {len(findings)} finding(s) in {len(source_files(fixture, checkout))} files")
-    return int(any(finding.kind != "HINT" for finding in findings))
+    return int(any(finding.kind in ("LEAK", "INVALID") for finding in findings))
 
 
 if __name__ == "__main__":

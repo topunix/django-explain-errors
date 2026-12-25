@@ -42,6 +42,9 @@ class RealWorldFixture:
     # globs; "*" also matches "/".
     source_paths: tuple
     index_exclude: tuple
+    # Added lines of the fix, stripped, that a reviewer accepted as ordinary code
+    # that is already elsewhere in the source. The audit does not fail on them.
+    realistic_lines: tuple
     # From traceback.txt and fix.diff, not fixture.json.
     traceback: str
     fix_diff: str
@@ -148,6 +151,11 @@ def _problems(fixture, directory_name):
             if not _stays_inside(path):
                 yield field, f"{path!r} is not a path inside the checkout"
 
+    added, _ = diff_lines(fixture.fix_diff)
+    for line in fixture.realistic_lines:
+        if line not in added:
+            yield "realistic_lines", f"{line!r} is not a line that fix.diff adds, stripped"
+
     if HEADER not in fixture.traceback:
         yield "traceback.txt", f"no {HEADER!r}"
     if replace_home_users(fixture.traceback) != fixture.traceback:
@@ -160,6 +168,28 @@ def _problems(fixture, directory_name):
             f"is {fixture.fix_in_traceback}, but the traceback "
             f"{'names' if named else 'does not name'} a file in expected_fix_locations"
         )
+
+
+def diff_lines(diff):
+    """The lines `diff` adds and the lines it removes, as two sets, stripped."""
+    added, removed = set(), set()
+    old_left = new_left = 0  # lines left in the current hunk
+    for line in diff.split("\n"):
+        if old_left <= 0 and new_left <= 0:
+            # Between hunks, where "+++ b/path" is not an added line.
+            hunk = re.match(r"@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@", line)
+            if hunk:
+                old_left, new_left = (int(count or 1) for count in hunk.groups())
+        elif line.startswith("+"):
+            added.add(line[1:].strip())
+            new_left -= 1
+        elif line.startswith("-"):
+            removed.add(line[1:].strip())
+            old_left -= 1
+        elif not line.startswith("\\"):  # "\ No newline at end of file"
+            old_left -= 1
+            new_left -= 1
+    return added, removed
 
 
 def _stays_inside(path):
