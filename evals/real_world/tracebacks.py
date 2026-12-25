@@ -1,6 +1,7 @@
 """Tracebacks from issues: scrub one for storage, parse one, and tell whether it
 names a given file. No I/O.
 """
+import os
 import re
 from collections import namedtuple
 
@@ -203,11 +204,7 @@ def common_parts(recorded, path):
     else:
         parts = recorded.split("/")
         enough = min(2, len(parts), len(wanted))
-    common = 0
-    for part, wanted_part in zip(reversed(parts), reversed(wanted)):
-        if part != wanted_part:
-            break
-        common += 1
+    common = len(os.path.commonprefix([parts[::-1], wanted[::-1]]))
     return common if common >= enough else 0
 
 

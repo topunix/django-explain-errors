@@ -142,6 +142,31 @@ def _parse_args(argv):
     return parser, args
 
 
+def _select(fixtures, names, parser):
+    """The fixtures called `names`, or all of them if there are no names."""
+    if not names:
+        return fixtures
+    unknown = set(names) - {fixture.name for fixture in fixtures}
+    if unknown:
+        parser.error(f"no fixture named {', '.join(sorted(unknown))}")
+    return [fixture for fixture in fixtures if fixture.name in names]
+
+
+def _write_results(results, results_dir):
+    results_dir.mkdir(parents=True, exist_ok=True)
+    path = results_dir / f"real-world-{results['timestamp']}.json"
+    path.write_text(json.dumps(results, indent=2), encoding="utf-8")
+    return path
+
+
+def _print_summary(calls):
+    failed = sum(call["generation_failed"] for call in calls)
+    print(f"\n{len(calls)} calls, {failed} without an explanation")
+    ungrounded = sum(call["rag_enabled"] and call["retrieval"] is None for call in calls)
+    if ungrounded:
+        print(f"Retrieval failed in {ungrounded} RAG-on calls, which had the traceback alone")
+
+
 def main(
     argv=None, fixtures_dir=FIXTURES_DIR, checkouts_dir=CHECKOUTS_DIR, results_dir=RESULTS_DIR
 ):
@@ -154,11 +179,7 @@ def main(
     if not fixtures:
         print(f"No real-world fixtures in {fixtures_dir}. Nothing to do.")
         return None
-    if args.fixture:
-        unknown = set(args.fixture) - {fixture.name for fixture in fixtures}
-        if unknown:
-            parser.error(f"no fixture named {', '.join(sorted(unknown))}")
-        fixtures = [fixture for fixture in fixtures if fixture.name in args.fixture]
+    fixtures = _select(fixtures, args.fixture, parser)
 
     _setup_django()
     from evals.real_world.index import IndexBuildError, get_index
@@ -185,10 +206,10 @@ def main(
     for one, index in zip(prepared, indexes):
         calls += replay(middleware, one, index, args.runs)
 
-    timestamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    now = datetime.datetime.now(datetime.timezone.utc)
     results = {
         "fixture_set": "real_world",
-        "timestamp": timestamp,
+        "timestamp": now.strftime("%Y%m%dT%H%M%SZ"),
         "git_sha": _git_sha(),
         "generator_model": middleware.model,
         "embedding_model": get_embed_model(),
@@ -199,14 +220,8 @@ def main(
         },
         "calls": calls,
     }
-    results_dir.mkdir(parents=True, exist_ok=True)
-    out_path = results_dir / f"real-world-{timestamp}.json"
-    out_path.write_text(json.dumps(results, indent=2), encoding="utf-8")
-    failed = sum(call["generation_failed"] for call in calls)
-    print(f"\n{len(calls)} calls, {failed} without an explanation")
-    ungrounded = sum(call["rag_enabled"] and call["retrieval"] is None for call in calls)
-    if ungrounded:
-        print(f"Retrieval failed in {ungrounded} RAG-on calls, which had the traceback alone")
+    out_path = _write_results(results, results_dir)
+    _print_summary(calls)
     print(f"Wrote {out_path}")
     return out_path
 
