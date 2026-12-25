@@ -8,6 +8,7 @@ import contextlib
 import io
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -218,6 +219,11 @@ class LoaderTest(unittest.TestCase):
     def test_a_traceback_without_frames(self):
         self.write(traceback="Traceback (most recent call last):\nValueError: views.py\n")
         self.assert_rejected("traceback.txt")
+
+    def test_frames_after_the_exception(self):
+        self.write(traceback=TRACEBACK.replace("\n    ", "\n"))
+        with self.assertRaisesRegex(FixtureError, "traceback.txt: .*lost their indentation"):
+            load_fixtures(self.fixtures_dir)
 
     def test_number_of_entries(self):
         location = "src/shop/views.py:latest_order"
@@ -546,6 +552,32 @@ Exception Value: a
 """
         page = f"Environment:\n\nRequest Method: GET\n\n{traceback}\n\nAny ideas?\n"
         self.assertEqual(scrub_traceback(page), traceback)
+
+    def test_code_lines_without_their_indentation(self):
+        for traceback, frames in (
+            (TRACEBACK, 2),
+            (self.CHAINED, 2),
+            (DEBUG_PAGE_TRACEBACK, 3),
+            # Code that reads like an exception.
+            (TRACEBACK.replace("response = wrapped", "response: Response = wrapped"), 2),
+            (TRACEBACK.replace("return order.title", "raise"), 2),
+        ):
+            with self.subTest(traceback):
+                unindented = re.sub(r"(?m)^ {4}(?=\S)", "", traceback)
+                self.assertNotEqual(unindented, traceback)
+                self.assertEqual(scrub_traceback(f"It fails:\n\n{unindented}\nThanks!"), traceback)
+                self.assertEqual(scrub_traceback(traceback), traceback)
+                self.assertEqual(len(parse_traceback(traceback).frames), frames)
+
+    def test_an_exception_after_a_frame_without_source_is_not_code(self):
+        frames = TRACEBACK.rpartition("AttributeError")[0]
+        for ending in (
+            '  File "<frozen importlib._bootstrap>", line 984, in _find\nImportError: No x\n',
+            '  File "db/protocol.pyx", line 168, in query\ndb.errors.QueryError: No x\nDETAIL: y\n',
+            '  File "db/protocol.pyx", line 168, in query\nKeyError\n',
+        ):
+            with self.subTest(ending):
+                self.assertEqual(scrub_traceback(frames + ending), frames + ending)
 
     def test_text_without_a_traceback(self):
         with self.assertRaises(ValueError):

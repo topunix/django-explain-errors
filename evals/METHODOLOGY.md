@@ -404,10 +404,13 @@ The loader checks the license. The rest is for whoever adds the fixture.
 
 **Preparing the traceback.** `scrub_traceback()` in `real_world/tracebacks.py`
 takes the issue's text and keeps the traceback, without log prefixes and with
-`user` for the user name in home directories. Read the result before storing
-it: a user name or a secret can also be in an exception message. The loader
-then checks that the traceback has frames, and that it has `expected_exception`
-with `exception_message` after the last one.
+`user` for the user name in home directories. Some issues have lost the
+indentation of the code lines, but not of the `File` lines above them. It is
+restored, because without it the first code line reads as the exception. Read the
+result before storing it: a user name or a secret can also be in an exception
+message. The loader then checks that the traceback has frames, that none come
+after the exception, and that it has `expected_exception` with
+`exception_message` after the last one.
 
 **Replay, not reproduction.** A stored traceback is given to the explanation
 step as it is. The project is never installed or run, for three reasons:

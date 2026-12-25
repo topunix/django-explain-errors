@@ -1,6 +1,7 @@
 """Tracebacks from issues: scrub one for storage, parse one, and tell whether it
 names a given file. No I/O.
 """
+import keyword
 import os
 import re
 from collections import namedtuple
@@ -51,6 +52,7 @@ _CHAINED = re.compile(r"(?:During handling of the|The) above exception\b")
 # line number for a frame whose source it could not read.
 _FILE_LINE = re.compile(r' *File "(.+)"(?:, line (\d+))?(?:, in (.+))?')
 _REPEATED = "[Previous line repeated "
+_EXCEPTION_LINE = re.compile(r"([A-Za-z_][\w.<>]*)(?::| *$)")
 
 # Up to the directory that installed packages sit in, and a standard library file
 # (on Windows, C:/Python39/Lib/json/decoder.py).
@@ -87,7 +89,8 @@ def strip_log_prefixes(text):
 
 def scrub_traceback(text):
     """The first traceback in `text`, ready to store: without the text around
-    it, log prefixes, and user names in home directories.
+    it, log prefixes, and user names in home directories, and with its code lines
+    indented.
 
     Exceptions chained to it are kept. An exception message ends at the first
     blank line, so read the result: text that follows without one is kept, and
@@ -102,7 +105,33 @@ def scrub_traceback(text):
     lines[start] = lines[start][len(lead):]
     if lead.isspace():  # an indented code block
         lines = [line[len(lead):] if line.startswith(lead) else line for line in lines]
-    return replace_home_users("\n".join(_traceback_lines(lines[start:])).rstrip() + "\n")
+    lines = _indent_code_lines(lines[start:])
+    return replace_home_users("\n".join(_traceback_lines(lines)).rstrip() + "\n")
+
+
+def _indent_code_lines(lines):
+    """`lines` with the code line under each frame line indented as Python prints
+    it. Some issues have lost that, but not the indentation of the frame lines.
+    """
+    return [
+        "    " + line if _is_unindented_code(previous, line, following) else line
+        for previous, line, following in zip(["", *lines], lines, [*lines[1:], ""])
+    ]
+
+
+def _is_unindented_code(previous, line, following):
+    if not has_frame_line(previous) or has_frame_line(line) or not re.match(r"[^\s`]", line):
+        return False
+    # The exception directly follows a last frame without source, such as one in
+    # <frozen importlib._bootstrap>. A bare "raise" is code all the same.
+    exception = _EXCEPTION_LINE.match(line)
+    return has_frame_line(following) or not exception or keyword.iskeyword(exception[1])
+
+
+def has_frame_line(text):
+    """Whether a line of `text` is the first line of a frame."""
+    locations = map(_FILE_LINE.fullmatch, text.split("\n"))
+    return any(location and location[3] for location in locations)
 
 
 def _traceback_lines(lines):

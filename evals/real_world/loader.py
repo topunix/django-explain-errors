@@ -10,6 +10,7 @@ from pathlib import Path
 from evals.real_world.tracebacks import (
     HEADER,
     ends_with_exception,
+    has_frame_line,
     names_file,
     parse_traceback,
     replace_home_users,
@@ -185,6 +186,11 @@ def _problems(fixture, directory_name):
     except ValueError as exc:
         yield "traceback.txt", f"has {exc}"
     else:
+        if has_frame_line(ending):
+            yield "traceback.txt", (
+                "has frames after the exception. Its code lines may have lost their "
+                "indentation, which scrub_traceback() restores"
+            )
         name, message = fixture.expected_exception, fixture.exception_message
         if not ends_with_exception(ending, name, message):
             yield "exception_message", f"the traceback does not end with {name} and {message!r}"
