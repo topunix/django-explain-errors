@@ -213,3 +213,17 @@ class SanitizeSettingsTest(SimpleTestCase):
         result = sanitize_traceback(tb)
         self.assertIn("[REDACTED]", result)
         self.assertNotIn("hunter2", result)
+
+
+class SanitizePreserveLinesTest(SimpleTestCase):
+
+    TEXT = 'conf = {"password":\n\n    "hunter2"}\nafter = 1'
+
+    def test_default_drops_line_breaks_inside_a_redacted_value(self):
+        self.assertEqual(sanitize_traceback(self.TEXT), 'conf = {"[REDACTED]}\nafter = 1')
+
+    def test_preserve_lines_keeps_them_after_the_replacement(self):
+        self.assertEqual(
+            sanitize_traceback(self.TEXT, preserve_lines=True),
+            'conf = {"[REDACTED]\n\n}\nafter = 1',
+        )

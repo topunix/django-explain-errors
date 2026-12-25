@@ -33,6 +33,12 @@ DEFAULT_EXCLUDE = [
 WINDOW_LINES = 80
 WINDOW_OVERLAP = 20
 
+# The OpenAI embeddings API rejects an input above 8,192 tokens, and one
+# rejected input fails the whole build. ASCII text never has more tokens than
+# characters. A larger chunk would not help anyway: the prompt never uses more
+# than EXPLAIN_ERRORS_RAG_MAX_PROMPT_CHARS (default 6000) of retrieved code.
+MAX_CHUNK_CHARS = 8000
+
 EMBED_BATCH_SIZE = 100
 
 
@@ -150,6 +156,45 @@ def chunk_file(path):
     return chunk_by_lines(text)
 
 
+def _split_to_cap(start_line, text):
+    """Yield (start_line, end_line, piece) with every piece within
+    MAX_CHUNK_CHARS, cutting at the last line break in reach. A line longer
+    than the cap is cut mid-line."""
+    pos = 0
+    while len(text) - pos > MAX_CHUNK_CHARS:
+        limit = pos + MAX_CHUNK_CHARS
+        newline = text.rfind("\n", pos, limit + 1)
+        cut = limit if newline == -1 else newline
+        end_line = start_line + text.count("\n", pos, cut)
+        yield start_line, end_line, text[pos:cut]
+        if newline == -1:
+            pos, start_line = cut, end_line
+        else:
+            pos, start_line = cut + 1, end_line + 1
+    yield start_line, start_line + text.count("\n", pos), text[pos:]
+
+
+def _sanitize_chunk(start_line, end_line, text):
+    """Return the chunk redacted, as a list of (start_line, end_line, text)
+    with every text within MAX_CHUNK_CHARS.
+
+    The whole chunk is redacted before it is split. Splitting first could
+    separate a secret from its name, or cut it in half, and leave it
+    unredacted.
+    """
+    sanitized = sanitize_traceback(text)
+    if len(sanitized) <= MAX_CHUNK_CHARS:
+        return [(start_line, end_line, sanitized)]
+
+    sanitized = sanitize_traceback(text, preserve_lines=True)
+    return [
+        piece
+        for window_start, _, window in chunk_by_lines(sanitized)
+        for piece in _split_to_cap(start_line + window_start - 1, window)
+        if piece[2].strip()
+    ]
+
+
 def _embed_texts(client, model, texts):
     embeddings = []
     for i in range(0, len(texts), EMBED_BATCH_SIZE):
@@ -172,14 +217,16 @@ def build_index():
 
     files = discover_files(include_dirs, exclude_dirs)
 
-    raw_chunks = []  # (file_path, start_line, end_line, text)
+    chunks = []  # (file_path, start_line, end_line, sanitized_text)
     for path in files:
         for start_line, end_line, text in chunk_file(path):
             if not text.strip():
                 continue
-            raw_chunks.append((path, start_line, end_line, text))
+            chunks.extend(
+                (path, *piece) for piece in _sanitize_chunk(start_line, end_line, text)
+            )
 
-    sanitized_texts = [sanitize_traceback(text) for _, _, _, text in raw_chunks]
+    sanitized_texts = [text for _, _, _, text in chunks]
 
     embeddings = []
     if sanitized_texts:
@@ -204,10 +251,7 @@ def build_index():
             store.create(dimensions)
             store.write_meta(embed_backend, embed_model, dimensions)
             store.add(
-                (file_path, start_line, end_line, sanitized_text, embedding)
-                for (file_path, start_line, end_line, _text), sanitized_text, embedding in zip(
-                    raw_chunks, sanitized_texts, embeddings
-                )
+                (*chunk, embedding) for chunk, embedding in zip(chunks, embeddings)
             )
 
         os.replace(tmp_path, index_path)
@@ -218,6 +262,6 @@ def build_index():
 
     return {
         "files_scanned": len(files),
-        "chunks_embedded": len(raw_chunks),
+        "chunks_embedded": len(chunks),
         "index_path": index_path,
     }
