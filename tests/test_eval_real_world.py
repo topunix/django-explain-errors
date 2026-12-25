@@ -5,10 +5,15 @@ No network: every fixture and every source repository here is made up and
 created in a temporary directory.
 """
 import json
+import os
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
+from evals.real_world.fetch import CHECKOUTS_DIR, FetchError, fetch_source
 from evals.real_world.loader import FIXTURES_DIR, FixtureError, load_fixtures
 from evals.real_world.tracebacks import names_file
 
@@ -240,3 +245,136 @@ class NamesFileTest(unittest.TestCase):
         ):
             with self.subTest(text):
                 self.assertFalse(names_file(text, path))
+
+
+VIEWS = """\
+def latest_order(request):
+    order = find_latest_order(request)
+    return order.title
+"""
+
+
+class SourceRepositoryTestCase(unittest.TestCase):
+    """A git repository to fetch from, addressed by a file URL."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+        self.checkouts_dir = self.tmp / "checkouts"
+        self.source = self.tmp / "shop"
+        self.source.mkdir()
+        self.repo_url = self.source.as_uri()
+        self.git("init", "--quiet")
+        self.write("src/shop/views.py", VIEWS)
+        self.sha = self.commit()
+
+    def git(self, *args):
+        # None of the user's or the calling hook's settings, such as signing.
+        env = {name: value for name, value in os.environ.items() if not name.startswith("GIT_")}
+        env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+        for role in ("AUTHOR", "COMMITTER"):
+            env.update({f"GIT_{role}_NAME": "Test", f"GIT_{role}_EMAIL": "test@example.com"})
+        return subprocess.run(
+            ["git", "-C", str(self.source), *args],
+            env=env, check=True, stdout=subprocess.PIPE, universal_newlines=True,
+        ).stdout.strip()
+
+    def write(self, path, text):
+        path = self.source / path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+        return path
+
+    def commit(self):
+        self.git("add", "--all")
+        self.git("commit", "--quiet", "--message=x")
+        return self.git("rev-parse", "HEAD")
+
+    def fetch(self, sha=None):
+        return fetch_source(self.repo_url, sha or self.sha, self.checkouts_dir)
+
+
+class FetchTest(SourceRepositoryTestCase):
+
+    def test_first_call_fetches_that_commit_without_history(self):
+        self.write("src/shop/views.py", "second")
+        second = self.commit()
+        self.write("src/shop/views.py", "third")
+        self.commit()
+        checkout = self.fetch(second)
+        self.assertEqual((checkout / "src/shop/views.py").read_text(encoding="utf-8"), "second")
+        history = subprocess.run(
+            ["git", "-C", str(checkout), "log", "--all", "--format=%H"],
+            check=True, stdout=subprocess.PIPE, universal_newlines=True,
+        ).stdout
+        self.assertEqual(history.split(), [second])
+
+    def test_second_call_reuses_the_checkout(self):
+        checkout = self.fetch()
+        self.source.rename(self.tmp / "gone")
+        self.assertEqual(self.fetch(), checkout)
+
+    def test_a_wrong_hash_fails_and_leaves_nothing_behind(self):
+        with self.assertRaises(FetchError):
+            self.fetch("0" * 40)
+        self.assertEqual(list(self.checkouts_dir.iterdir()), [])
+
+    def test_a_hash_of_something_other_than_the_commit_fails(self):
+        self.git("tag", "--annotate", "--message=x", "v1")
+        with self.assertRaisesRegex(FetchError, f"is at {self.sha}"):
+            self.fetch(self.git("rev-parse", "v1"))
+
+    def test_a_reused_checkout_at_another_commit_fails(self):
+        checkout = self.fetch()
+        self.write("src/shop/views.py", "second")
+        second = self.commit()
+        checkout.rename(checkout.with_name(checkout.name.replace(self.sha, second)))
+        with self.assertRaisesRegex(FetchError, f"is at {self.sha}"):
+            self.fetch(second)
+
+    def test_the_checkout_is_not_importable(self):
+        before = list(sys.path)
+        checkout = self.fetch()
+        self.assertEqual(sys.path, before)
+        self.assertFalse([path for path in sys.path if str(checkout) in path])
+
+    def test_hooks_do_not_run(self):
+        ran = self.tmp / "ran"
+        hook = f"#!/bin/sh\ntouch '{ran}'\n"
+        # One in the source repository itself, and one in its tree, which a
+        # relative core.hooksPath in the user's configuration would find.
+        for path in (".git/hooks/post-checkout", ".githooks/post-checkout"):
+            self.write(path, hook).chmod(0o755)
+        config = self.tmp / "gitconfig"
+        config.write_text("[core]\n\thooksPath = .githooks\n", encoding="utf-8")
+        with patch.dict(os.environ, {"GIT_CONFIG_GLOBAL": str(config)}):
+            checkout = self.fetch(self.commit())
+        self.assertTrue((checkout / ".githooks/post-checkout").is_file())
+        self.assertFalse(ran.exists())
+
+    def test_submodules_are_not_initialised(self):
+        self.write(".gitmodules", f'[submodule "lib"]\n\tpath = lib\n\turl = {self.repo_url}\n')
+        self.git("update-index", "--add", "--cacheinfo", f"160000,{self.sha},lib")
+        self.git("add", ".gitmodules")
+        self.git("commit", "--quiet", "--message=x")
+        checkout = self.fetch(self.git("rev-parse", "HEAD"))
+        self.assertEqual(list((checkout / "lib").iterdir()), [])
+
+    def test_links_are_not_followed_out_of_the_checkout(self):
+        secret = self.tmp / "secret.py"
+        secret.write_text("SECRET", encoding="utf-8")
+        os.symlink(secret, self.source / "src/shop/link.py")
+        checkout = self.fetch(self.commit())
+        self.assertFalse((checkout / "src/shop/link.py").is_symlink())
+        self.assertNotIn("SECRET", (checkout / "src/shop/link.py").read_text(encoding="utf-8"))
+
+    def test_a_calling_git_hook_does_not_redirect_it(self):
+        with patch.dict(os.environ, {"GIT_DIR": str(self.source / ".git")}):
+            checkout = self.fetch()
+        self.assertTrue((checkout / ".git").is_dir())
+
+    def test_checkouts_are_ignored_and_outside_the_fixtures(self):
+        self.assertNotIn(FIXTURES_DIR, [CHECKOUTS_DIR, *CHECKOUTS_DIR.parents])
+        gitignore = (Path(__file__).resolve().parent.parent / ".gitignore").read_text(encoding="utf-8")
+        self.assertIn("evals/real_world/checkouts/", gitignore.splitlines())

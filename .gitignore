@@ -81,3 +81,6 @@ cython_debug/
 evals/results/
 evals/fixture_app/*.sqlite3
 evals/fixture_app/.eval_rag_index.db*
+
+# Source of the projects behind evals/real_world/fixtures/, fetched on demand.
+evals/real_world/checkouts/
