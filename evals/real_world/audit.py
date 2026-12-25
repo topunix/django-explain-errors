@@ -197,6 +197,9 @@ def main(argv=None, fixtures_dir=FIXTURES_DIR, checkouts_dir=CHECKOUTS_DIR):
     except (FixtureError, FetchError) as exc:
         sys.exit(str(exc))
 
+    # A scrubbed traceback can still end in a log line, so show the reviewer.
+    ending = [line for line in fixture.traceback.splitlines() if line.strip()][-1]
+    print(f"traceback.txt ends with: {ending}")
     findings = audit(fixture, checkout)
     for line in report(findings, args.verbose):
         print(line)

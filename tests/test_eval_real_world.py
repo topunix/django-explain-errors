@@ -759,6 +759,15 @@ class AuditTest(SourceRepositoryTestCase):
             self.assertIn(f"  src/shop/{name}.py:1\n", output)
         self.assertNotIn("more (--verbose", output)
 
+    def test_the_tracebacks_last_line_comes_first(self):
+        self.write("src/shop/leak.txt", self.LEAK)
+        traceback = TRACEBACK + "[INFO] worker restarted\n\n   \n"
+        code, output = self.run_main(pre_fix_sha=self.commit(), traceback=traceback)
+        self.assertEqual(code, 1)
+        first, second = output.splitlines()[:2]
+        self.assertEqual(first, "traceback.txt ends with: [INFO] worker restarted")
+        self.assertTrue(second.startswith("LEAK "), second)
+
     def test_run_as_a_script(self):
         result = subprocess.run(
             [sys.executable, audit.__file__, "no_such_fixture"],
