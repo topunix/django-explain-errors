@@ -647,6 +647,23 @@ def _source_texts_from_segments(segments_by_fixture):
     }
 
 
+def judge_sources_record(source_texts, segments_by_fixture):
+    """The results file's "judge_sources": what the judge was shown of each
+    fixture's source, and where it is from."""
+    return {
+        name: {
+            "sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(),
+            "text": text,
+            "spans": [
+                [path, start, end]
+                for segment in segments_by_fixture[name]
+                for path, start, end in segment.spans
+            ],
+        }
+        for name, text in source_texts.items()
+    }
+
+
 def build_judge_sources(fixtures, exceptions_by_fixture):
     """{fixture_name: source_text}: the formatted judge source section,
     built once per fixture. The same text goes to the judge for both sides
@@ -795,7 +812,11 @@ def judge_all(
         return list(pool.map(_judge, jobs))
 
 
-def tally_judgments(judgments):
+# The synthetic fixtures' groups, and how the summary's win counts label them.
+GROUP_LABELS = {"A": "A -- RAG predicted to help", "B": "B -- RAG predicted neutral"}
+
+
+def tally_judgments(judgments, groups=tuple(GROUP_LABELS)):
     """Given a (possibly hand-built) list of judgment records, return win
     counts, per-question yes counts, and per-side claim counts, each split
     by fixture group.
@@ -803,21 +824,21 @@ def tally_judgments(judgments):
     from evals.judge import QUESTION_KEYS
 
     wins_by_group = {
-        group: {"rag_on": 0, "rag_off": 0, "tie": 0} for group in ("A", "B")
+        group: {"rag_on": 0, "rag_off": 0, "tie": 0} for group in groups
     }
     questions_by_group = {
         group: {
             "rag_on": {key: 0 for key in QUESTION_KEYS},
             "rag_off": {key: 0 for key in QUESTION_KEYS},
         }
-        for group in ("A", "B")
+        for group in groups
     }
     # Claim counts surface an all-empty judge run (every no_fabrication
     # derives to true because nothing was ever checked) without opening the
     # results JSON -- see compare()'s _explanation_states_specific_details
     # guard for the per-comparison version of the same concern.
     claim_counts_by_group = {
-        group: {"rag_on": 0, "rag_off": 0} for group in ("A", "B")
+        group: {"rag_on": 0, "rag_off": 0} for group in groups
     }
     judge_failures = 0
     skipped_pairs = 0
@@ -859,7 +880,7 @@ def tally_judgments(judgments):
 OVERLAP_VALUES = ("overlap", "no_overlap")
 
 
-def tally_overlap_split(judgments):
+def tally_overlap_split(judgments, groups=tuple(GROUP_LABELS)):
     """Raw counts of scored comparisons by fixture group and overlap, for
     wins, no_fabrication and points_to_fix_location. Skipped pairs and judge
     failures are excluded as in tally_judgments; scored comparisons without a
@@ -875,7 +896,7 @@ def tally_overlap_split(judgments):
         }
 
     by_group = {
-        group: {value: cell() for value in OVERLAP_VALUES} for group in ("A", "B")
+        group: {value: cell() for value in OVERLAP_VALUES} for group in groups
     }
     unknown = 0
     for judgment in judgments:
@@ -967,8 +988,27 @@ def estimate_cost_usd(model, prompt_tokens, completion_tokens):
     ) * pricing["completion"]
 
 
-def print_summary(fixtures, calls, judgments, generator_model, judge_model, timing=None):
-    tallied = tally_judgments(judgments)
+def print_summary(
+    fixtures,
+    calls,
+    judgments,
+    generator_model,
+    judge_model,
+    timing=None,
+    group_labels=GROUP_LABELS,
+    tallied=None,
+    split=None,
+):
+    """Print the tallies, timing, latency and cost of a run.
+
+    `tallied` and `split` are what tally_judgments() and tally_overlap_split()
+    return, for a caller whose groups are not the synthetic ones. `tallied` has
+    an entry for each group in `group_labels`.
+    """
+    if tallied is None:
+        tallied = tally_judgments(judgments, group_labels)
+    if split is None:
+        split = tally_overlap_split(judgments, group_labels)
     latency = tally_latency(calls)
     usage = tally_usage(calls)
     judge_usage = tally_judge_usage(judgments)
@@ -1015,7 +1055,7 @@ def print_summary(fixtures, calls, judgments, generator_model, judge_model, timi
     else:
         print()
         print("Wins by group (this is the headline, not the aggregate):")
-        for group, label in (("A", "A -- RAG predicted to help"), ("B", "B -- RAG predicted neutral")):
+        for group, label in group_labels.items():
             w = tallied["wins_by_group"][group]
             total = w["rag_on"] + w["rag_off"] + w["tie"]
             print(
@@ -1025,7 +1065,7 @@ def print_summary(fixtures, calls, judgments, generator_model, judge_model, timi
 
         print()
         print("Per-question yes counts by group:")
-        for group in ("A", "B"):
+        for group in group_labels:
             print(f"  Group {group}:")
             q = tallied["question_yes_counts_by_group"][group]
             for key in q["rag_on"]:
@@ -1033,19 +1073,18 @@ def print_summary(fixtures, calls, judgments, generator_model, judge_model, timi
 
         print()
         print("Claims recorded per side (0 across the board means the judge never checked):")
-        for group in ("A", "B"):
+        for group in group_labels:
             c = tallied["claim_counts_by_group"][group]
             print(f"  Group {group}: rag_on={c['rag_on']:<4} rag_off={c['rag_off']}")
 
-        split = tally_overlap_split(judgments)
         print()
         print(
             "Split by overlap with the judge source (PROVISIONAL: the judge is "
             "not yet calibrated; raw counts):"
         )
-        for group in ("A", "B"):
+        for group, cells in split["by_group"].items():
             for value in OVERLAP_VALUES:
-                cell = split["by_group"][group][value]
+                cell = cells[value]
                 w = cell["wins"]
                 nf = cell["no_fabrication"]
                 pf = cell["points_to_fix_location"]
@@ -1216,18 +1255,7 @@ def main(argv=None):
         "seed": args.seed,
         "timing": timing,
         "judge_retries_total": tally_retries(judgments),
-        "judge_sources": {
-            name: {
-                "sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(),
-                "text": text,
-                "spans": [
-                    [path, start, end]
-                    for segment in segments_by_fixture[name]
-                    for path, start, end in segment.spans
-                ],
-            }
-            for name, text in source_texts.items()
-        },
+        "judge_sources": judge_sources_record(source_texts, segments_by_fixture),
         "overlap_split": tally_overlap_split(judgments),
         "calls": calls,
         "judgments": judgments,
