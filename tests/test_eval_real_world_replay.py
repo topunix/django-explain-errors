@@ -7,6 +7,7 @@ import contextlib
 import io
 import os
 import sys
+import traceback
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -22,8 +23,13 @@ from evals.real_world.frames import (
 )
 from evals.real_world.index import IndexBuildError, get_index, index_settings
 from evals.real_world.loader import RealWorldFixture
+from evals.real_world.replay import build_exception, record_call, recorded_text
+from explain_errors.middleware import ExplainErrorsMiddleware
+from explain_errors.rag.retriever import build_query_text, extract_project_frames
+from tests import test_eval_real_world
 from tests._eval_real_world_e2e_runner import fake_client
 from tests.test_eval_real_world import (
+    DEBUG_PAGE_TRACEBACK,
     FIX_DIFF,
     FIXTURE,
     TRACEBACK,
@@ -152,6 +158,106 @@ class MapFramesTest(ReplayTestCase):
         )
 
 
+class BuildExceptionTest(ReplayTestCase):
+
+    def build(self, traceback=LONG_TRACEBACK, **changes):
+        fixture, checkout = self.fixture(traceback, **changes), self.fetch()
+        return build_exception(fixture, map_frames(fixture, checkout), checkout), checkout
+
+    def test_the_frames_are_the_recorded_ones(self):
+        exception, checkout = self.build()
+        orders = str(checkout / "src/shop/orders.py")
+        self.assertEqual(
+            [frame[:3] for frame in traceback.extract_tb(exception.__traceback__)],
+            [
+                ("/usr/lib/python3.8/contextlib.py", 75, "inner"),
+                (
+                    "/v/lib/python3.8/site-packages/django/core/handlers/base.py",
+                    197,
+                    "_get_response",
+                ),
+                (orders, 2, "titles"),
+                (orders, 2, "<listcomp>"),
+                (orders, 6, "title"),
+            ],
+        )
+
+    def test_only_frames_in_the_checkout_are_project_frames(self):
+        exception, checkout = self.build()
+        with override_settings(**index_settings(self.fixture(), checkout, "unused")):
+            frames = extract_project_frames(exception)
+        self.assertEqual([frame.name for frame in frames], ["titles", "<listcomp>", "title"])
+        # Which is what retrieval searches for.
+        self.assertIn("return order.title.strip()", build_query_text(exception, frames[-1]))
+
+    def test_the_class_name_and_message(self):
+        for name, class_name, message in (
+            ("AttributeError", "AttributeError", "a"),
+            ("KeyError", "KeyError", "'a'"),
+            ("Order.DoesNotExist", "DoesNotExist", ""),
+        ):
+            with self.subTest(name):
+                exception, _ = self.build(expected_exception=name, exception_message=message)
+                self.assertEqual(type(exception).__name__, class_name)
+                self.assertEqual(str(exception), message)
+
+    def test_a_frame_without_a_line_number(self):
+        exception, _ = self.build(DEBUG_PAGE_TRACEBACK)
+        frames = traceback.extract_tb(exception.__traceback__)
+        self.assertEqual([frame.lineno for frame in frames], [3, 0, 9])
+
+
+class RecordedTextTest(ReplayTestCase):
+    """The traceback part of the prompt, which the package formats."""
+
+    def format(self, text, limit=3000):
+        from explain_errors.tracebacks import format_traceback
+
+        fixture, checkout = self.fixture(text), self.fetch()
+        mapped = map_frames(fixture, checkout)
+        exception = build_exception(fixture, mapped, checkout)
+        with recorded_text(fixture, mapped):
+            return format_traceback(exception, limit)
+
+    def test_a_short_traceback_is_unchanged(self):
+        for text in (TRACEBACK, LONG_TRACEBACK):
+            self.assertEqual(self.format(text), text)
+
+    def test_only_the_last_of_chained_exceptions(self):
+        # As for a live exception.
+        self.assertEqual(self.format(test_eval_real_world.ScrubTracebackTest.CHAINED), TRACEBACK)
+
+    def test_the_debug_page_keeps_its_ending(self):
+        text = self.format(DEBUG_PAGE_TRACEBACK)
+        self.assertTrue(text.endswith("\nException Type: ValueError at /orders/\nException Value: a\n"))
+
+    def test_library_frames_of_the_other_machine_are_cut_first(self):
+        text = self.format(LONG_TRACEBACK, len(LONG_TRACEBACK) - 1)
+        self.assertIn("  ... 1 library frames omitted ...\n", text)
+        self.assertNotIn("contextlib.py", text)
+        self.assertIn("django/core/handlers/base.py", text)
+        project = LONG_TRACEBACK.partition("**callback_kwargs)\n")[2]
+        self.assertTrue(text.endswith(project))
+
+    def test_windows_library_frames_are_cut_too(self):
+        text = LONG_TRACEBACK.replace("/usr/lib/python3.8/", "C:\\Python38\\lib\\").replace(
+            "/v/lib/python3.8/site-packages/django/core/", r"C:\v\Lib\site-packages\django\core" "\\"
+        )
+        self.assertIn("... 2 library frames omitted ...", self.format(text, 500))
+
+    def test_a_project_that_was_installed_is_not_a_library(self):
+        text = LONG_TRACEBACK.replace("/srv/acme/src/", "/v/lib/python3.8/site-packages/")
+        formatted = self.format(text, len(text) - 200)
+        self.assertIn("... 2 library frames omitted ...", formatted)
+        self.assertEqual(formatted.count("/shop/orders.py"), 3)
+        # Too short for the project's frames, of which none is left out.
+        self.assertNotIn("omitted", self.format(text, 300))
+
+    def test_the_tail_is_kept_when_the_project_frames_are_too_long(self):
+        text = self.format(LONG_TRACEBACK, 100)
+        self.assertEqual(text, "...(truncated)...\n" + LONG_TRACEBACK[-100:])
+
+
 class ClientTestCase(ReplayTestCase):
 
     def setUp(self):
@@ -181,6 +287,84 @@ class ClientTestCase(ReplayTestCase):
             text for call in self.client.embeddings.create.call_args_list
             for text in call.kwargs["input"]
         ]
+
+
+class PromptTest(ClientTestCase):
+
+    TRACEBACK = LONG_TRACEBACK.replace("'title'\n", "'title' password=hunter2\n")
+
+    def call(self, rag_enabled):
+        """The prompt sent to the model, and the record of the call."""
+        fixture = self.fixture(
+            self.TRACEBACK,
+            exception_message=FIXTURE["exception_message"] + " password=hunter2",
+        )
+        checkout = self.fetch()
+        index_path = "unused"
+        if rag_enabled:
+            index_path = self.get_index()[0].path
+        mapped = map_frames(fixture, checkout)
+        with override_settings(
+            EXPLAIN_ERRORS_RAG_ENABLED=rag_enabled, **index_settings(fixture, checkout, index_path)
+        ):
+            record = record_call(
+                ExplainErrorsMiddleware(get_response=None), fixture, mapped,
+                build_exception(fixture, mapped, checkout), rag_enabled, run_index=0,
+            )
+        [call] = self.client.chat.completions.create.call_args_list
+        return call.kwargs["messages"][-1]["content"], record
+
+    def test_without_rag(self):
+        before = set(sys.modules)
+        prompt, record = self.call(rag_enabled=False)
+        sanitized = self.TRACEBACK.replace("password=hunter2", "[REDACTED]")
+        intro = "Explain the following Django error in simple terms:\n\n"
+        self.assertEqual(prompt, intro + sanitized)
+        self.assertEqual(record["traceback"], sanitized)
+        self.assertEqual(record["explanation"], "Mocked explanation.")
+        self.assertEqual((record["prompt_tokens"], record["completion_tokens"]), (10, 5))
+        self.assertFalse(record["generation_failed"])
+        self.assertIsNone(record["generation_error"])
+        self.assertGreaterEqual(record["latency_seconds"], 0)
+        self.assertNotIn("retrieval", record)
+        self.assert_nothing_ran(before)
+
+    @requires_sqlite_vec
+    def test_with_rag(self):
+        before = set(sys.modules)
+        prompt, record = self.call(rag_enabled=True)
+        traceback, _, source = prompt.partition("\n\nRelevant project source:\n\n")
+        self.assertTrue(traceback.endswith(record["traceback"]))
+        checkout = self.fetch()
+        self.assertIn(f"--- {checkout / 'src/shop/views.py'}:1-3 ---\n{VIEWS.rstrip()}", source)
+        self.assertNotIn("hunter2", prompt)
+        returned = [c for c in record["retrieval"]["candidates"] if c["returned"]]
+        self.assertEqual(len(returned), 3)
+        # The query: the recorded error, and the source around the last frame.
+        query = self.embedded()[-1]
+        self.assertTrue(query.startswith("AttributeError: 'NoneType' object has no"), query)
+        self.assertIn("def title(order):\n    return order.title.strip()", query)
+        self.assertNotIn("hunter2", query)
+        self.assert_nothing_ran(before)
+
+    def test_a_failed_generation(self):
+        self.client.chat.completions.create.side_effect = RuntimeError("no luck")
+        with contextlib.redirect_stdout(io.StringIO()):
+            _, record = self.call(rag_enabled=False)
+        self.assertIsNone(record["explanation"])
+        self.assertTrue(record["generation_failed"])
+        self.assertEqual(record["generation_error"], "no luck")
+
+    def test_the_package_is_left_as_it_was(self):
+        self.call(rag_enabled=False)
+        self.assertIs(sys.modules["explain_errors.tracebacks"].traceback, traceback)
+
+    def assert_nothing_ran(self, before):
+        self.assertFalse(self.trap.exists())
+        for name in set(sys.modules) - before:
+            file = getattr(sys.modules[name], "__file__", None) or ""
+            self.assertFalse(file.startswith(str(self.tmp)), name)
+        self.assertFalse([path for path in sys.path if path.startswith(str(self.tmp))])
 
 
 @requires_sqlite_vec
