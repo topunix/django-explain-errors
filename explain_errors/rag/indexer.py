@@ -167,13 +167,11 @@ def _split_to_cap(start_line, text):
     while len(text) - pos > MAX_CHUNK_CHARS:
         limit = pos + MAX_CHUNK_CHARS
         newline = text.rfind("\n", pos, limit + 1)
-        cut = limit if newline == -1 else newline
+        # A line break at the cut belongs to neither piece.
+        cut, skip = (limit, 0) if newline == -1 else (newline, 1)
         end_line = start_line + text.count("\n", pos, cut)
         yield start_line, end_line, text[pos:cut]
-        if newline == -1:
-            pos, start_line = cut, end_line
-        else:
-            pos, start_line = cut + 1, end_line + 1
+        pos, start_line = cut + skip, end_line + skip
     yield start_line, start_line + text.count("\n", pos), text[pos:]
 
 
@@ -191,10 +189,10 @@ def _sanitize_chunk(start_line, end_line, text):
 
     sanitized = sanitize_traceback(text, preserve_lines=True)
     return [
-        piece
+        (first, last, piece)
         for window_start, _, window in chunk_by_lines(sanitized)
-        for piece in _split_to_cap(start_line + window_start - 1, window)
-        if piece[2].strip()
+        for first, last, piece in _split_to_cap(start_line + window_start - 1, window)
+        if piece.strip()
     ]
 
 
