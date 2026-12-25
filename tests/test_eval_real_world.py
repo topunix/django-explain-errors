@@ -60,6 +60,7 @@ FIXTURE = {
     "pre_fix_sha": "a" * 40,
     "fix_sha": "b" * 40,
     "expected_exception": "AttributeError",
+    "exception_message": "'NoneType' object has no attribute 'title'",
     "expected_cause": "latest_order uses the order without checking for None",
     "expected_fix_locations": ["src/shop/views.py:latest_order"],
     "fix_in_traceback": True,
@@ -169,6 +170,39 @@ class LoaderTest(unittest.TestCase):
             with self.subTest(field):
                 self.write(**{field: value})
                 self.assert_rejected(field)
+
+    def test_the_exception_message_is_the_tracebacks(self):
+        multi_line = 'relation "shop_order" does not exist\nLINE 1: SELECT 1\n               ^'
+        page = "\nException Type: DoesNotExist at /orders/\nException Value: No order.\n"
+        for name, message, ending in (
+            ("ValueError", "a: b", "ValueError: a: b\n"),
+            ("KeyError", "'a'", "KeyError: 'a'\n"),
+            ("NotImplementedError", "", "NotImplementedError\n"),
+            ("ProgrammingError", multi_line, f"django.db.utils.ProgrammingError: {multi_line}\n"),
+            ("DoesNotExist", "No order.", "shop.models.Order.DoesNotExist: No order.\n"),
+            ("Order.DoesNotExist", "No order.", page),
+            # The reviewer sees the last line in the audit.
+            ("ValueError", "a", "ValueError: a\n[INFO] worker restarted\n"),
+        ):
+            traceback = TRACEBACK.rpartition("AttributeError")[0] + ending
+            with self.subTest(ending):
+                self.write(traceback, expected_exception=name, exception_message=message)
+                [fixture] = load_fixtures(self.fixtures_dir)
+                self.assertEqual(fixture.exception_message, message)
+                for change in (
+                    {"exception_message": message + "x"},
+                    {"exception_message": message[:-1] or "x"},
+                    {"expected_exception": name + "x"},
+                ):
+                    self.write(
+                        traceback,
+                        **{"expected_exception": name, "exception_message": message, **change},
+                    )
+                    self.assert_rejected("exception_message")
+
+    def test_a_traceback_without_frames(self):
+        self.write(traceback="Traceback (most recent call last):\nValueError: views.py\n")
+        self.assert_rejected("traceback.txt")
 
     def test_number_of_entries(self):
         location = "src/shop/views.py:latest_order"

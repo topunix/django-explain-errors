@@ -9,7 +9,9 @@ from pathlib import Path
 
 from evals.real_world.tracebacks import (
     HEADER,
+    ends_with_exception,
     names_file,
+    parse_traceback,
     replace_home_users,
     strip_log_prefixes,
 )
@@ -33,6 +35,7 @@ class RealWorldFixture:
     pre_fix_sha: str
     fix_sha: str
     expected_exception: str
+    exception_message: str  # the text after the exception class, "" if there is none
     expected_cause: str
     # "path:function", or "path" for a template or settings file. One or two.
     expected_fix_locations: tuple
@@ -114,7 +117,7 @@ def _read_json(directory):
             values[field] = tuple(value)
         elif not isinstance(value, kind):
             raise _error(directory, (field, f"not a {kind.__name__}"))
-        elif value == "":
+        elif value == "" and field != "exception_message":
             raise _error(directory, (field, "empty"))
     return values
 
@@ -162,6 +165,14 @@ def _problems(fixture, directory_name):
         yield "traceback.txt", "has a home directory with a user name in it"
     if strip_log_prefixes(fixture.traceback) != fixture.traceback:
         yield "traceback.txt", "has log prefixes on its lines"
+    try:
+        ending = parse_traceback(fixture.traceback).ending
+    except ValueError as exc:
+        yield "traceback.txt", f"has {exc}"
+    else:
+        name, message = fixture.expected_exception, fixture.exception_message
+        if not ends_with_exception(ending, name, message):
+            yield "exception_message", f"the traceback does not end with {name} and {message!r}"
     named = any(names_file(fixture.traceback, path) for path in fix_paths)
     if fixture.fix_in_traceback != named:
         yield "fix_in_traceback", (
