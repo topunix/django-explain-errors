@@ -135,7 +135,7 @@ def _scan(fixture, checkout):
             # REALISTIC only if nothing else makes this source line a LEAK.
             is_leak = has_hash or not accepted.issuperset(matched)
             for leak in matched:
-                message = f"has a line the fix adds: {leak[:200]}"
+                message = f"has a line the fix adds: {leak}"
                 if leak not in accepted:
                     yield Finding("LEAK", where, message)
                 elif not is_leak:

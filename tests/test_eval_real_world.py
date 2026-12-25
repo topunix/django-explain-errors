@@ -742,6 +742,19 @@ class AuditTest(SourceRepositoryTestCase):
         self.assertEqual(output.count("LEAK src/shop/few.py:"), 3)
         self.assertIn(": 8 finding(s) in ", output)
 
+    def test_long_added_lines_are_grouped_by_the_whole_line(self):
+        first, second = (f"value = '{'x' * 250}{end}'" for end in "ab")
+        diff = FIX_DIFF.replace("+1,5 @@", "+1,7 @@").replace(
+            "     return order.title", f"+    {first}\n+    {second}\n     return order.title"
+        )
+        for name in "ab":
+            self.write(f"src/shop/{name}.py", f"{first}\n{second}\n")
+        code, output = self.run_main(pre_fix_sha=self.commit(), fix_diff=diff)
+        self.assertEqual(code, 1)
+        # Two lines in two places each, not one line in four.
+        self.assertNotIn("4 places", output)
+        self.assertIn(second, output)
+
     def test_verbose_lists_every_place(self):
         for name in "abcde":
             self.write(f"src/shop/{name}.py", self.IMPORT + "\n")
