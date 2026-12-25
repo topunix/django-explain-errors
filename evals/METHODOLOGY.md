@@ -364,8 +364,9 @@ be credited with what they verify beyond that.
 The fixtures in `fixtures.py` are bugs written for the harness. Those in
 `real_world/` are drawn from public projects: a traceback someone posted in an
 issue, and the change that fixed it. There are none yet. `real_world/run.py`
-replays them, and nothing judges the explanations yet. Results on them will be
-reported separately from the synthetic set.
+replays them and has the judge compare the explanations. Results on them are
+provisional, and are reported apart from the synthetic set (see "Judging a
+replay" below).
 
 **The format.** One directory per fixture, `real_world/fixtures/<name>/`, with
 three files: `fixture.json`, `traceback.txt` and `fix.diff`. The fields of
@@ -380,7 +381,7 @@ three files: `fixture.json`, `traceback.txt` and `fix.diff`. The fields of
 | `pre_fix_sha`, `fix_sha` | Full commit hashes: the source to index, and the fix. |
 | `expected_exception`, `expected_cause` | As in `fixtures.py`. |
 | `exception_message` | The text after the exception class at the end of the traceback, whole, or `""` if there is none. On the debug page, the "Exception Value". |
-| `expected_fix_locations` | One or two of `path:function`, or `path` alone for a template or settings file. A class or `Class.method` also works. |
+| `expected_fix_locations` | One or two of `path:function`, or `path` alone for a template or settings file. A class or `Class.method` also works. Write `Class.method` if several classes in the file have the method, or the judge is shown all of them. |
 | `fix_in_traceback` | Whether the traceback names the file of any expected fix location. |
 | `source_paths` | The directories to index. |
 | `index_exclude` | Files or globs under `source_paths` to leave out of the index. `*` also matches `/`. |
@@ -486,7 +487,8 @@ that goes into it changes: the repository, commit, paths, exclusions, embedding
 model, or how the package splits or sanitizes the source.
 
 *Cost cap.* Before anything is embedded, the number of files and chunks and an
-estimated cost are printed. The estimate counts three characters to a token,
+estimated cost are printed. The chunks are those that `build_index()` stores,
+redacted and split. The estimate counts three characters to a token,
 which is more tokens than source code usually has, at OpenAI's list price. A model
 without a known price is taken to cost as much as the dearest one. Above $0.10
 for one index, the run stops unless it was started with `--allow-index-cost`.
@@ -501,10 +503,72 @@ a fixture that reaches it probably lists more in `source_paths` than its project
   site that uses the project, that site's own code is not there.
 - If retrieval fails, the package falls back to the traceback alone. Such a
   RAG-on call has `null` for `retrieval`, and the run prints how many there were.
+- The judge sees no source of a site that uses the project either, and no oracle
+  checks its `fix_would_work`.
 - "[Previous line repeated N more times]" is kept in the text, but the
   reconstructed traceback has that frame once.
 - The package splits long chunks and bounds its requests, so the embeddings API's
   size limits are not a concern for the harness.
+
+**Judging a replay.** The judge compares the RAG-off and the RAG-on explanation
+of each pair of calls, with the prompt, the parsing and the draw of positions of
+the synthetic harness (`evals/judge.py`, and `judge_all` in `evals/run.py`). A
+pair in which either call has no explanation is skipped and counted, as there.
+`real_world/judging.py` puts together what is particular to these fixtures.
+
+*What the judge sees*, the same for both explanations:
+
+- the traceback, as it was sent to the generator;
+- as the known-good facts, `expected_cause` and `expected_fix_locations`. If
+  there are two locations, they are joined with "and";
+- as the project source, at `pre_fix_sha`:
+  - for each expected fix location, the function or class it names, or the whole
+    file if it names none;
+  - the function that the innermost project frame's line is in. If that line is
+    in no function, for example at the top level of a module, the ten lines on
+    each side of it.
+
+Each segment is labelled `path:start-end`. Functions and classes come with their
+decorators. A segment that lies within another is not shown a second time. The
+source is redacted like everything the package sends to an API. A segment of more
+than 8,000 characters (`MAX_SEGMENT_CHARS`) is cut at the end of a line, and a
+marker says so. Its label and its recorded span still have the full range, so a
+retrieved chunk can overlap with lines the judge was not shown.
+
+*What the judge does not see:*
+
+- `fix.diff`, or a line that it adds. The audit makes sure of that for the source
+  that is indexed, but a fix location or a frame can be in a file that is not. So
+  before anything is paid for, the run looks for the fix's lines in the segments
+  and in `expected_cause`, by the audit's rules, and stops with `LEAK to the
+  judge` if it finds one. Lines in `realistic_lines` are let through, and lines
+  shorter than 20 characters are not searched for. The remedy is to drop the
+  fixture, or to reword `expected_cause` if that is where the line is;
+- the URL or the text of the issue or the fix;
+- which explanation had RAG, the fixture's group, or what RAG retrieved.
+
+*The two groups.* Results are split by the fixture's `fix_in_traceback`:
+
+- `fix_in_traceback`: the traceback names a file the fix is in. Someone who reads
+  it has a pointer to the right place.
+- `fix_outside_traceback`: it names none of them, so an explanation has to find
+  the place in the source or guess it.
+
+These are not groups A and B of the synthetic set, which are about whether the
+traceback gives away the cause. Do not compare one with the other.
+
+*The overlap split.* Each comparison is tagged by whether a chunk that RAG-on
+returned has a line in common with a span of the judge's source, by the rules in
+"Results split by overlap" in README.md. The judge can confirm more of what RAG-on
+says when both were shown the same source, so a RAG-on lead that is only there
+with overlap says less. A comparison without a retrieval record, for example
+because retrieval failed, is `unknown` and is counted apart.
+
+*Provisional, and reported apart.* The judge is not calibrated yet, so no
+conclusion rests on these numbers until `judge-calibration-set` in
+`docs/roadmap.md` passes. The results file and the summary are the real-world
+set's own. They are never merged with those of the synthetic set, whose bugs were
+written for the harness.
 
 **The source is read, never executed.** `fetch_source()` in
 `real_world/fetch.py` fetches one commit, without history, into the git-ignored
