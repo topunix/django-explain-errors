@@ -25,7 +25,11 @@ def tokens(claim):
             out.add(t)
     return out
 
-path = sorted(glob.glob(str(Path(__file__).parent / "results" / "*.json")))[-1]
+# The replay of the real-world fixtures writes real-world-*.json, with no judgments.
+path = sorted(
+    p for p in glob.glob(str(Path(__file__).parent / "results" / "*.json"))
+    if not Path(p).name.startswith("real-world-")
+)[-1]
 d = json.load(open(path))
 print(f"checking {Path(path).name}\n")
 

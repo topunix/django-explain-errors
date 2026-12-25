@@ -8,6 +8,7 @@ import contextlib
 import io
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -18,12 +19,19 @@ from unittest.mock import patch
 from evals.real_world import audit
 from evals.real_world.fetch import CHECKOUTS_DIR, FetchError, fetch_source
 from evals.real_world.loader import (
+    DEFAULT_EXCLUDE_DIRS,
     FIXTURES_DIR,
     FixtureError,
     RealWorldFixture,
     load_fixtures,
 )
-from evals.real_world.tracebacks import names_file, scrub_traceback
+from evals.real_world.tracebacks import (
+    is_library_file,
+    names_file,
+    parse_traceback,
+    scrub_traceback,
+)
+from explain_errors.rag.indexer import DEFAULT_EXCLUDE
 
 TRACEBACK = """\
 Traceback (most recent call last):
@@ -55,6 +63,7 @@ FIXTURE = {
     "pre_fix_sha": "a" * 40,
     "fix_sha": "b" * 40,
     "expected_exception": "AttributeError",
+    "exception_message": "'NoneType' object has no attribute 'title'",
     "expected_cause": "latest_order uses the order without checking for None",
     "expected_fix_locations": ["src/shop/views.py:latest_order"],
     "fix_in_traceback": True,
@@ -165,6 +174,57 @@ class LoaderTest(unittest.TestCase):
                 self.write(**{field: value})
                 self.assert_rejected(field)
 
+    def test_index_exclude_dirs(self):
+        self.write()
+        self.assertEqual(load_fixtures(self.fixtures_dir)[0].index_exclude_dirs, DEFAULT_EXCLUDE_DIRS)
+        self.write(index_exclude_dirs=[])
+        self.assertEqual(load_fixtures(self.fixtures_dir)[0].index_exclude_dirs, ())
+        for value in ("tests", [1], ["src/tests"], [""]):
+            with self.subTest(value):
+                self.write(index_exclude_dirs=value)
+                self.assert_rejected("index_exclude_dirs")
+
+    def test_the_package_leaves_out_nothing_more(self):
+        self.assertLessEqual(set(DEFAULT_EXCLUDE), set(DEFAULT_EXCLUDE_DIRS))
+
+    def test_the_exception_message_is_the_tracebacks(self):
+        multi_line = 'relation "shop_order" does not exist\nLINE 1: SELECT 1\n               ^'
+        page = "\nException Type: DoesNotExist at /orders/\nException Value: No order.\n"
+        for name, message, ending in (
+            ("ValueError", "a: b", "ValueError: a: b\n"),
+            ("KeyError", "'a'", "KeyError: 'a'\n"),
+            ("NotImplementedError", "", "NotImplementedError\n"),
+            ("ProgrammingError", multi_line, f"django.db.utils.ProgrammingError: {multi_line}\n"),
+            ("DoesNotExist", "No order.", "shop.models.Order.DoesNotExist: No order.\n"),
+            ("Order.DoesNotExist", "No order.", page),
+            # The reviewer sees the last line in the audit.
+            ("ValueError", "a", "ValueError: a\n[INFO] worker restarted\n"),
+        ):
+            traceback = TRACEBACK.rpartition("AttributeError")[0] + ending
+            with self.subTest(ending):
+                self.write(traceback, expected_exception=name, exception_message=message)
+                [fixture] = load_fixtures(self.fixtures_dir)
+                self.assertEqual(fixture.exception_message, message)
+                for change in (
+                    {"exception_message": message + "x"},
+                    {"exception_message": message[:-1] or "x"},
+                    {"expected_exception": name + "x"},
+                ):
+                    self.write(
+                        traceback,
+                        **{"expected_exception": name, "exception_message": message, **change},
+                    )
+                    self.assert_rejected("exception_message")
+
+    def test_a_traceback_without_frames(self):
+        self.write(traceback="Traceback (most recent call last):\nValueError: views.py\n")
+        self.assert_rejected("traceback.txt")
+
+    def test_frames_after_the_exception(self):
+        self.write(traceback=TRACEBACK.replace("\n    ", "\n"))
+        with self.assertRaisesRegex(FixtureError, "traceback.txt: .*lost their indentation"):
+            load_fixtures(self.fixtures_dir)
+
     def test_number_of_entries(self):
         location = "src/shop/views.py:latest_order"
         self.write(expected_fix_locations=[location, "src/shop/urls.py"])
@@ -265,6 +325,121 @@ class NamesFileTest(unittest.TestCase):
         ):
             with self.subTest(text):
                 self.assertFalse(names_file(text, path))
+
+
+DEBUG_PAGE_TRACEBACK = """\
+Traceback (most recent call last):
+  File "/srv/shop/cart.py", line 1, in get
+    return items[key]
+
+The above exception ('a') was the direct cause of the following exception:
+  File "/srv/shop/views.py", line 3, in latest_order
+    return order.title
+           ^^^^^^^^^^^
+
+  File "<frozen shop.orders>", in title
+
+  File "/srv/shop/orders.py", line 9, in title
+    raise ValueError(self)
+
+Exception Type: ValueError at /orders/
+Exception Value: a
+"""
+
+
+class ParseTracebackTest(unittest.TestCase):
+
+    def parse(self, text):
+        """The file, line, function and code of each frame, and the ending."""
+        frames, ending = parse_traceback(text)
+        return [frame[:4] for frame in frames], ending
+
+    def test_a_standard_traceback(self):
+        frames, ending = self.parse(TRACEBACK)
+        self.assertEqual(frames, [
+            (
+                "/usr/lib/python3.12/site-packages/django/core/handlers/base.py",
+                197,
+                "_get_response",
+                "response = wrapped_callback(request, *callback_args, **callback_kwargs)",
+            ),
+            ("/home/user/acme/src/shop/views.py", 3, "latest_order", "return order.title"),
+        ])
+        self.assertEqual(ending, "AttributeError: 'NoneType' object has no attribute 'title'\n")
+
+    def test_the_debug_pages_copy_and_paste_view(self):
+        frames, ending = self.parse(DEBUG_PAGE_TRACEBACK)
+        self.assertEqual(frames, [
+            ("/srv/shop/views.py", 3, "latest_order", "return order.title"),
+            ("<frozen shop.orders>", 0, "title", ""),
+            ("/srv/shop/orders.py", 9, "title", "raise ValueError(self)"),
+        ])
+        self.assertEqual(ending, "\nException Type: ValueError at /orders/\nException Value: a\n")
+
+    def test_windows_paths_and_line_endings(self):
+        path = r"C:\Program Files\acme\src\shop\views.py"
+        text = TRACEBACK.replace("/home/user/acme/src/shop/views.py", path)
+        for text in (text, text.replace("\n", "\r\n")):
+            frames, _ = self.parse(text)
+            self.assertEqual(frames[-1], (path, 3, "latest_order", "return order.title"))
+
+    def test_function_names_that_are_not_identifiers(self):
+        for name in ("<module>", "<listcomp>", "<genexpr>", "<lambda>"):
+            with self.subTest(name):
+                frames, _ = self.parse(TRACEBACK.replace("latest_order", name))
+                self.assertEqual(frames[-1][2], name)
+
+    def test_the_last_of_chained_exceptions(self):
+        self.assertEqual(self.parse(ScrubTracebackTest.CHAINED), self.parse(TRACEBACK))
+
+    def test_the_text_is_kept_whole(self):
+        marks = "           ^^^^^^^^^^^\n  [Previous line repeated 9 more times]\n"
+        text = TRACEBACK.replace("order.title\n", "order.title\n" + marks)
+        for text in (TRACEBACK, text, TRACEBACK.replace("    return order.title\n", marks)):
+            frames, ending = parse_traceback(text)
+            self.assertEqual(len(frames), 2)
+            header = text.partition("\n")[0] + "\n"
+            self.assertEqual(header + "".join(frame.text for frame in frames) + ending, text)
+
+    def test_a_repeated_frame_without_code(self):
+        repeated = "  [Previous line repeated 9 more times]\n"
+        frames, _ = self.parse(TRACEBACK.replace("    return order.title\n", repeated))
+        self.assertEqual(frames[-1][3], "")
+
+    def test_what_belongs_to_the_exception(self):
+        frames = TRACEBACK.rpartition("AttributeError")[0]
+        for ending in (
+            # A syntax error's own location is not a frame.
+            '  File "/srv/shop/urls.py", line 3\n    x = = 1\n        ^\nSyntaxError: invalid\n',
+            # Nor is a frame that a message quotes.
+            'RemoteError: x\n  File "/srv/shop/tasks.py", line 3, in run\n    y()\n',
+        ):
+            with self.subTest(ending):
+                self.assertEqual(self.parse(frames + ending), (self.parse(TRACEBACK)[0], ending))
+
+    def test_no_frames(self):
+        with self.assertRaises(ValueError):
+            parse_traceback("Traceback (most recent call last):\nValueError: x\n")
+
+
+class LibraryFileTest(unittest.TestCase):
+
+    def test_library_files(self):
+        for path in (
+            "/v/lib/python3.9/site-packages/django/forms/models.py",
+            "/usr/lib/python3/dist-packages/django/forms/models.py",
+            "/usr/lib/python3.9/logging/config.py",
+            r"C:\Python39\Lib\site-packages\django\forms\models.py",
+            r"C:\Users\user\AppData\Local\Programs\Python\Python39\lib\logging\config.py",
+        ):
+            with self.subTest(path):
+                self.assertTrue(is_library_file(path))
+                self.assertFalse(names_file(f'File "{path}", line 3', "shop/logging/config.py"))
+
+    def test_other_files(self):
+        for path in ("/srv/acme/shop/lib/views.py", r"C:\acme\python\lib\views.py", "<string>"):
+            with self.subTest(path):
+                self.assertFalse(is_library_file(path))
 
 
 class ScrubTracebackTest(unittest.TestCase):
@@ -377,6 +552,32 @@ Exception Value: a
 """
         page = f"Environment:\n\nRequest Method: GET\n\n{traceback}\n\nAny ideas?\n"
         self.assertEqual(scrub_traceback(page), traceback)
+
+    def test_code_lines_without_their_indentation(self):
+        for traceback, frames in (
+            (TRACEBACK, 2),
+            (self.CHAINED, 2),
+            (DEBUG_PAGE_TRACEBACK, 3),
+            # Code that reads like an exception.
+            (TRACEBACK.replace("response = wrapped", "response: Response = wrapped"), 2),
+            (TRACEBACK.replace("return order.title", "raise"), 2),
+        ):
+            with self.subTest(traceback):
+                unindented = re.sub(r"(?m)^ {4}(?=\S)", "", traceback)
+                self.assertNotEqual(unindented, traceback)
+                self.assertEqual(scrub_traceback(f"It fails:\n\n{unindented}\nThanks!"), traceback)
+                self.assertEqual(scrub_traceback(traceback), traceback)
+                self.assertEqual(len(parse_traceback(traceback).frames), frames)
+
+    def test_an_exception_after_a_frame_without_source_is_not_code(self):
+        frames = TRACEBACK.rpartition("AttributeError")[0]
+        for ending in (
+            '  File "<frozen importlib._bootstrap>", line 984, in _find\nImportError: No x\n',
+            '  File "db/protocol.pyx", line 168, in query\ndb.errors.QueryError: No x\nDETAIL: y\n',
+            '  File "db/protocol.pyx", line 168, in query\nKeyError\n',
+        ):
+            with self.subTest(ending):
+                self.assertEqual(scrub_traceback(frames + ending), frames + ending)
 
     def test_text_without_a_traceback(self):
         with self.assertRaises(ValueError):
@@ -548,6 +749,15 @@ class AuditTest(SourceRepositoryTestCase):
             self.audit(), [("LEAK", "src/shop/a.txt:1"), ("LEAK", "src/shop/b.txt:1")]
         )
 
+    def test_directories_that_are_not_indexed(self):
+        self.write("src/shop/tests/test_views.py", self.LEAK)
+        self.assertEqual(self.audit(), [])
+        leak = ("LEAK", "src/shop/tests/test_views.py:1")
+        self.assertEqual(self.audit(index_exclude_dirs=("migrations",)), [leak])
+        # Only directories, not files of the same name.
+        self.write("src/shop/static", self.LEAK)
+        self.assertEqual(self.audit(), [("LEAK", "src/shop/static:1")])
+
     def test_a_reference_to_the_issue_or_fix_is_a_hint(self):
         references = (
             "#4321", "GH-4330", "issue 4321", "test_issue_4321_empty", "bug #4321",
@@ -594,7 +804,8 @@ class AuditTest(SourceRepositoryTestCase):
 +    if order:
 +        return order.customer.full_name
 """
-        self.assertEqual(self.audit(fix_diff=diff), [])
+        traceback = TRACEBACK.replace("order.title", "order.customer.full_name")
+        self.assertEqual(self.audit(fix_diff=diff, traceback=traceback), [])
 
     def test_a_diff_that_does_not_apply_fails(self):
         wrong_context = FIX_DIFF.replace("find_latest_order", "find_first_order")
@@ -774,6 +985,49 @@ class AuditTest(SourceRepositoryTestCase):
         first, second = output.splitlines()[:2]
         self.assertEqual(first, "traceback.txt ends with: [INFO] worker restarted")
         self.assertTrue(second.startswith("LEAK "), second)
+
+    def test_line_drift_is_shown_and_does_not_fail(self):
+        code, output = self.run_main(pre_fix_sha=self.sha)
+        self.assertEqual(code, 0)
+        summary = "1 of 2 frames are in the project; 1 of 1 recorded lines match its source"
+        self.assertEqual(output.splitlines()[-1], summary)
+        outer = '  File "/home/user/acme/src/shop/views.py", line 1, in get\n    return x\n'
+        header, _, frames = TRACEBACK.partition("\n")
+        traceback = f"{header}\n{outer}{frames}"
+        code, output = self.run_main(pre_fix_sha=self.sha, traceback=traceback)
+        self.assertEqual(code, 0)
+        self.assertIn("DRIFT src/shop/views.py:1: the traceback has 'return x', ", output)
+        self.assertNotIn("INVALID", output)
+
+    def test_drift_of_the_innermost_project_frame_fails(self):
+        # Not the innermost frame of all, which is a library's.
+        library = '  File "/v/lib/python3.9/site-packages/django/x.py", line 1, in f\n    y\n'
+        frames, exception, message = TRACEBACK.partition("AttributeError")
+        traceback = frames.replace("line 3", "line 2") + library + exception + message
+        code, output = self.run_main(pre_fix_sha=self.sha, traceback=traceback)
+        self.assertEqual(code, 1)
+        self.assertRegex(
+            output,
+            r"INVALID src/shop/views\.py:2: .* has 'return order\.title', "
+            r"the source 'order = find_latest_order\(request\)'",
+        )
+        self.assertNotIn("DRIFT", output)
+
+    def test_an_innermost_line_that_cannot_be_checked_does_not_fail(self):
+        for traceback, line in (
+            (TRACEBACK.replace("/shop/views.py", "/shop/other.py"), "UNCHECKED no frame is in "),
+            (
+                # The line of an outer frame does not count, and has drifted.
+                TRACEBACK.replace("line 3", "line 1").replace("AttributeError", (
+                    '  File "/home/user/acme/src/shop/views.py", line 2, in title\nAttributeError'
+                )),
+                "UNCHECKED src/shop/views.py:2: ",
+            ),
+        ):
+            with self.subTest(line):
+                code, output = self.run_main(pre_fix_sha=self.sha, traceback=traceback)
+                self.assertEqual(code, 0)
+                self.assertIn("\n" + line, output)
 
     def test_run_as_a_script(self):
         result = subprocess.run(

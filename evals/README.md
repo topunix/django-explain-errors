@@ -321,6 +321,38 @@ It downloads the project's source at a pinned commit, reads it without running
 it, and calls no model. The format, the eligibility rules and what to do about
 a finding are in "Real-world fixtures" in METHODOLOGY.md.
 
+## Replaying real-world fixtures
+
+```bash
+export OPENAI_API_KEY=...
+python evals/real_world/run.py --runs 3
+```
+
+For each fixture this fetches and audits the source, builds its index, and
+explains the recorded traceback `N` times without RAG and `N` times with it. A
+`LEAK` or `INVALID` finding stops the run before anything is paid for. The
+project's code is never run. There is no judge call, so no judge credentials are
+needed. With no fixtures, it says so and exits.
+
+- `--runs N`: default 1.
+- `--fixture NAME`: only this fixture. Repeatable.
+- `--allow-index-cost`: build an index even if its estimated cost is above $0.10.
+
+It uses the generator's environment variables above, and needs the `[rag]` extra
+and git. Indexes are cached, so a second run embeds only its queries.
+
+It writes `evals/results/real-world-<timestamp>.json` (git-ignored):
+
+| Field | Meaning |
+|---|---|
+| `fixture_set` | Always `"real_world"`. |
+| `git_sha`, `generator_model`, `embedding_model`, `runs`, `timestamp` | As in the synthetic results file. |
+| `fixtures` | By name: `repo_url`; `commit`, the source used; `frames`, how many there are and are `mapped` to the source, and which are `unmapped`; `line_drift`, how many recorded lines match the source, and the `mismatches`; `index`, its size, estimated cost and whether it was reused. |
+| `calls` | One per call, with the fields of the synthetic file except `group` and `status_code`. |
+
+How the replay works and its limits are in "Real-world fixtures" in
+METHODOLOGY.md.
+
 ## Reading the summary
 
 Read the win counts **per group**, not just the aggregate. The aggregate
@@ -739,7 +771,7 @@ proof.
 - `oracles.py`, `oracle_fixes.py`, `oracle_runner.py`: one pass condition per
   fixture, the hand-written fixes that test it, and the code that runs it on a
   patched copy of the fixture app. See METHODOLOGY.md.
-- `real_world/`: see "Auditing real-world fixtures" above. Its `checkouts/` is
-  git-ignored.
+- `real_world/`: see "Auditing real-world fixtures" and "Replaying real-world
+  fixtures" above. Its `checkouts/`, which also holds the indexes, is git-ignored.
 - `METHODOLOGY.md`: methodology history and fixed harness bugs.
 - `results/`: git-ignored. One JSON file per run.

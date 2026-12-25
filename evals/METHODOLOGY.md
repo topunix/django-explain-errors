@@ -363,12 +363,13 @@ be credited with what they verify beyond that.
 
 The fixtures in `fixtures.py` are bugs written for the harness. Those in
 `real_world/` are drawn from public projects: a traceback someone posted in an
-issue, and the change that fixed it. There are none yet, and nothing replays
-them yet. Results on them will be reported separately from the synthetic set.
+issue, and the change that fixed it. There are none yet. `real_world/run.py`
+replays them, and nothing judges the explanations yet. Results on them will be
+reported separately from the synthetic set.
 
 **The format.** One directory per fixture, `real_world/fixtures/<name>/`, with
 three files: `fixture.json`, `traceback.txt` and `fix.diff`. The fields of
-`fixture.json`, all required:
+`fixture.json`, all required except the last:
 
 | Field | Meaning |
 |---|---|
@@ -378,11 +379,13 @@ three files: `fixture.json`, `traceback.txt` and `fix.diff`. The fields of
 | `issue_url`, `fix_url` | The issue and the merged pull request, both in `repo_url`. |
 | `pre_fix_sha`, `fix_sha` | Full commit hashes: the source to index, and the fix. |
 | `expected_exception`, `expected_cause` | As in `fixtures.py`. |
+| `exception_message` | The text after the exception class at the end of the traceback, whole, or `""` if there is none. On the debug page, the "Exception Value". |
 | `expected_fix_locations` | One or two of `path:function`, or `path` alone for a template or settings file. A class or `Class.method` also works. |
 | `fix_in_traceback` | Whether the traceback names the file of any expected fix location. |
 | `source_paths` | The directories to index. |
 | `index_exclude` | Files or globs under `source_paths` to leave out of the index. `*` also matches `/`. |
 | `realistic_lines` | Lines the fix adds that a reviewer accepted as realistic (see "The audit" below), each exactly as the diff adds it, without the surrounding whitespace. Often empty: `[]`. |
+| `index_exclude_dirs` | Optional. Names of directories to leave out of the index at any depth, in place of the default (see "The index" below). |
 
 Every path is relative to the root of the checkout. `load_fixtures()` in
 `real_world/loader.py` checks all of this and rejects a fixture that breaks a
@@ -396,13 +399,23 @@ anywhere.
   the project has a section in `real_world/THIRD_PARTY.md`.
 - The issue is closed and has a traceback.
 - The fix is merged and touches at most two source files.
+- The line of code that the traceback quotes for the innermost project frame is
+  at that line number in the source at `pre_fix_sha` (see "Line drift" below). If
+  it is not, pin an earlier commit that matches the reporter's version, or drop
+  the fixture.
 
-The loader checks the license. The rest is for whoever adds the fixture.
+The loader checks the license, and the audit checks the quoted line. The rest is
+for whoever adds the fixture.
 
 **Preparing the traceback.** `scrub_traceback()` in `real_world/tracebacks.py`
 takes the issue's text and keeps the traceback, without log prefixes and with
-`user` for the user name in home directories. Read the result before storing
-it: a user name or a secret can also be in an exception message.
+`user` for the user name in home directories. Some issues have lost the
+indentation of the code lines, but not of the `File` lines above them. It is
+restored, because without it the first code line reads as the exception. Read the
+result before storing it: a user name or a secret can also be in an exception
+message. The loader then checks that the traceback has frames, that none come
+after the exception, and that it has `expected_exception` with
+`exception_message` after the last one.
 
 **Replay, not reproduction.** A stored traceback is given to the explanation
 step as it is. The project is never installed or run, for three reasons:
@@ -410,6 +423,88 @@ reproducing the error would need its dependencies, settings, database and data
 as they were on that day; it would mean running third-party code; and the
 traceback in the issue is what a user of this package would have had. The cost
 is that no oracle can run a suggested fix against these fixtures.
+
+**How a replay works.** `real_world/run.py` fetches the source, stops if the
+audit fails, builds the index or reuses it, and then explains each traceback
+without and with RAG. The package is written for a live exception, and a
+recorded traceback is text, so part of this is real and part is reconstructed:
+
+- **Real:** the package's prompt, retrieval, sanitizing, truncation, index build
+  and generation code (`_build_prompt`, `retrieve_chunks`, `build_index`,
+  `_generate_explanation`), all unmodified and with the package's default
+  settings. The traceback in the prompt is the stored text, not a rendering of
+  the reconstructed frames.
+- **Reconstructed:** the exception (`real_world/replay.py`). It has the
+  fixture's class name and message, and a traceback with the recorded files,
+  line numbers and function names. It is not an instance of the real class.
+  Retrieval uses it to find the project's frames and to write its query.
+
+*Mapping the frames.* A project can be installed anywhere, so each frame's file
+is matched to a file under `source_paths` by the end of its path, and the longest
+match wins. The rules are those of `fix_in_traceback`: everything after
+`site-packages` has to match, a standard library file never does, and elsewhere
+the last two parts are enough. A frame that matches counts as a project frame and
+points at the checkout. Any other keeps its recorded path. If several files match
+equally well, the frame is left unmapped and reported as `AMBIGUOUS`.
+
+*The recorded text.* `format_traceback()` renders a traceback through Python's
+`traceback` module and decides what to cut. The replay swaps that module, only
+inside `explain_errors.tracebacks` and only while the prompt is built, for one
+that returns the recorded text of each frame. The package's own code still
+decides what to cut. It recognizes library frames by the directories of the
+machine it runs on, so for this decision the replay marks the library frames of
+the machine the traceback came from.
+
+*The last exception only.* Of a chained traceback, only the last exception is
+used, as the package does for a live one.
+
+**Line drift.** Someone may have hit the error on a slightly different version
+than `pre_fix_sha`. Retrieval searches with the source around the last project
+frame's line number, as it is in the checkout. If the lines have moved, that is
+the wrong source, and RAG-on is measured on a query nobody would have sent. So for
+each mapped frame, the line of code in the traceback is compared with that line
+in the checkout. In the innermost project frame, whose line the query is built
+around, a difference is `INVALID` and fails the audit. In any other frame it is
+printed as `DRIFT` and fails nothing. The results file records the drift.
+
+If no frame is in the project, or the traceback has no line of code for the
+innermost one, there is nothing to compare. The audit then prints an `UNCHECKED`
+line, which fails nothing: judge for yourself whether the commit is right.
+
+**The index.** One per fixture, built by the package's `build_index()` from the
+`.py`, `.html` and `.txt` files under `source_paths`. Left out are the files in
+`index_exclude` and, at any depth, directories with these names: `test`,
+`tests`, `locale`, and those the package leaves out by default (`migrations`,
+`static`, `media`, `venv`, `.venv`, `env`, `node_modules`, `.git`). Tests are out because
+they are the likeliest place for a fix to be spelled out. Set
+`index_exclude_dirs` to replace the list, for example `[]` for a project whose
+bug is in a migration. A file such as `tests.py` is not a directory: use
+`index_exclude`.
+
+An index is kept in `real_world/checkouts/.indexes/` and reused until something
+that goes into it changes: the repository, commit, paths, exclusions, embedding
+model, or how the package splits or sanitizes the source.
+
+*Cost cap.* Before anything is embedded, the number of files and chunks and an
+estimated cost are printed. The estimate counts three characters to a token,
+which is more tokens than source code usually has, at OpenAI's list price. A model
+without a known price is taken to cost as much as the dearest one. Above $0.10
+for one index, the run stops unless it was started with `--allow-index-cost`.
+With the default model that is 15 MB of source, more than twice Django's own, so
+a fixture that reaches it probably lists more in `source_paths` than its project.
+
+**Limits of a replay.**
+
+- The prompt has paths of two machines: the traceback those where it was
+  recorded, the retrieved source those of the checkout. In real use they agree.
+- The retrieved source is the project's, at one commit. If the error was in a
+  site that uses the project, that site's own code is not there.
+- If retrieval fails, the package falls back to the traceback alone. Such a
+  RAG-on call has `null` for `retrieval`, and the run prints how many there were.
+- "[Previous line repeated N more times]" is kept in the text, but the
+  reconstructed traceback has that frame once.
+- The package splits long chunks and bounds its requests, so the embeddings API's
+  size limits are not a concern for the harness.
 
 **The source is read, never executed.** `fetch_source()` in
 `real_world/fetch.py` fetches one commit, without history, into the git-ignored
@@ -423,14 +518,14 @@ gives away the answer, the same problem as in "Fixture authoring rules" above.
 It first prints the last non-empty line of `traceback.txt`: a scrubbed
 traceback can still end in a log line that does not belong to it, so check that
 it is the exception. It then scans every file under `source_paths` minus
-`index_exclude`:
+`index_exclude` and `index_exclude_dirs`:
 
 | Finding | Meaning | Exit code |
 |---|---|---|
 | `LEAK` | A line contains a line that the fix adds, or the fix commit's hash (seven characters or more). | non-zero |
 | `REALISTIC` | A line would be a `LEAK` only because of lines listed in `realistic_lines`. | no effect |
 | `HINT` | A line refers to the issue or the fix by number or URL. | no effect |
-| `INVALID` | `fix.diff` does not apply to the checkout, a fix location or source path is not in it, or a line in `realistic_lines` would make no source line a `LEAK`. | non-zero |
+| `INVALID` | `fix.diff` does not apply to the checkout, a fix location or source path is not in it, a line in `realistic_lines` would make no source line a `LEAK`, or the innermost project frame has drifted (see "Line drift" above). | non-zero |
 
 - Findings that differ only in where they are, if there are more than three,
   are printed once, with the count and the first three places. `--verbose`
@@ -443,6 +538,9 @@ it is the exception. It then scans every file under `source_paths` minus
 - A source line that the fix removes is never a `LEAK`. It is the bug itself,
   or code that the fix only moves or indents.
 - The fix commit's hash is always a `LEAK`.
+- Last come the `AMBIGUOUS`, `UNCHECKED` and `DRIFT` lines and a summary (see
+  "How a replay works" and "Line drift" above). They have no effect on the exit
+  code.
 
 **Remedies for a `LEAK`.** Third-party source is never edited. There are three
 remedies:

@@ -1,0 +1,540 @@
+"""Tests for the replay of recorded tracebacks (evals/real_world/).
+
+No network and no model: the source repository is made up and created in a
+temporary directory, and every client is a mock.
+"""
+import contextlib
+import io
+import json
+import os
+import subprocess
+import sys
+import traceback
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from django.test import override_settings
+
+from evals.real_world import index as index_module
+from evals.real_world.frames import (
+    check_lines,
+    describe_frames,
+    drifted_lines,
+    map_frames,
+)
+from evals.real_world.index import IndexBuildError, get_index, index_settings
+from evals.real_world.loader import RealWorldFixture
+from evals.real_world.replay import build_exception, record_call, recorded_text
+from explain_errors.middleware import ExplainErrorsMiddleware
+from explain_errors.rag.retriever import build_query_text, extract_project_frames
+from tests import test_eval_real_world
+from tests._eval_real_world_e2e_runner import fake_client
+from tests.test_eval_real_world import (
+    DEBUG_PAGE_TRACEBACK,
+    FIX_DIFF,
+    FIXTURE,
+    TRACEBACK,
+    VIEWS,
+    SourceRepositoryTestCase,
+)
+from tests.test_eval_run import requires_sqlite_vec
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+
+# Would leave a file behind if it were ever run.
+TRAP = "open({!r}, 'w').close()\n"
+
+ORDERS = """\
+def titles(orders):
+    return [title(order) for order in orders]
+
+
+def title(order):
+    return order.title.strip()
+"""
+
+# Two project frames, a frame in a function that is not named like one, and
+# library frames from another machine.
+LONG_TRACEBACK = """\
+Traceback (most recent call last):
+  File "/usr/lib/python3.8/contextlib.py", line 75, in inner
+    return func(*args, **kwds)
+  File "/v/lib/python3.8/site-packages/django/core/handlers/base.py", line 197, in _get_response
+    response = wrapped_callback(request, *callback_args, **callback_kwargs)
+  File "/srv/acme/src/shop/orders.py", line 2, in titles
+    return [title(order) for order in orders]
+  File "/srv/acme/src/shop/orders.py", line 2, in <listcomp>
+    return [title(order) for order in orders]
+  File "/srv/acme/src/shop/orders.py", line 6, in title
+    return order.title.strip()
+           ^^^^^^^^^^^^^^^^^
+AttributeError: 'NoneType' object has no attribute 'title'
+"""
+
+
+class ReplayTestCase(SourceRepositoryTestCase):
+
+    def setUp(self):
+        super().setUp()
+        self.trap = self.tmp / "ran"
+        self.write("src/shop/orders.py", ORDERS)
+        self.write("src/shop/models.py", TRAP.format(str(self.trap)) + "class Order:\n    pass\n")
+        self.sha = self.commit()
+
+    def fixture(self, traceback=TRACEBACK, **changes):
+        values = {**FIXTURE, "traceback": traceback, "fix_diff": FIX_DIFF, **changes}
+        return RealWorldFixture(**{**values, "repo_url": self.repo_url, "pre_fix_sha": self.sha})
+
+
+class MapFramesTest(ReplayTestCase):
+
+    def paths(self, *files):
+        """What each of `files` maps to, and the candidates if it is ambiguous."""
+        lines = "".join(f'  File "{file}", line 1, in f\n' for file in files)
+        fixture = self.fixture("Traceback (most recent call last):\n" + lines + "ValueError\n")
+        return [(path or candidates) for _, path, candidates in map_frames(fixture, self.fetch())]
+
+    def test_the_longest_match_wins(self):
+        self.write("src/shop/admin/views.py", "")
+        self.write("src/shop/api/admin/views.py", "")
+        self.sha = self.commit()
+        self.assertEqual(
+            self.paths(
+                "/srv/acme/src/shop/views.py",
+                "/srv/acme/src/shop/api/admin/views.py",
+                "/v/site-packages/shop/admin/views.py",
+                r"C:\acme\src\shop\admin\views.py",
+                # Could be either.
+                "/srv/admin/views.py",
+                "/v/site-packages/django/contrib/admin/views.py",
+                "/usr/lib/python3.8/admin/views.py",
+                "<frozen importlib._bootstrap>",
+            ),
+            [
+                "src/shop/views.py",
+                "src/shop/api/admin/views.py",
+                "src/shop/admin/views.py",
+                "src/shop/admin/views.py",
+                ["src/shop/admin/views.py", "src/shop/api/admin/views.py"],
+                [], [], [],
+            ],
+        )
+
+    def test_only_files_under_source_paths(self):
+        self.write("docs/shop/conf.py", "")
+        self.sha = self.commit()
+        self.assertEqual(self.paths("/srv/acme/docs/shop/conf.py"), [[]])
+
+    def test_an_ambiguous_frame_is_reported(self):
+        self.write("src/shop/old/shop/views.py", VIEWS)
+        self.sha = self.commit()
+        checkout = self.fetch()
+        mapped = map_frames(self.fixture(TRACEBACK.replace("acme/src/", "")), checkout)
+        self.assertIsNone(mapped[-1].path)
+        first, second, last = describe_frames(mapped, check_lines(mapped, checkout))
+        self.assertEqual(
+            first,
+            "AMBIGUOUS /home/user/shop/views.py:3: "
+            "could be src/shop/old/shop/views.py, src/shop/views.py",
+        )
+        self.assertTrue(second.startswith("UNCHECKED no frame is in the project"))
+        self.assertTrue(last.startswith("0 of 2 frames are in the project"))
+
+    def test_line_drift(self):
+        traceback = LONG_TRACEBACK.replace(
+            "line 6, in title\n    return order.title.strip()", "line 5, in title\n    return x"
+        )
+        checkout = self.fetch()
+        checks = check_lines(map_frames(self.fixture(traceback), checkout), checkout)
+        self.assertEqual([check.line for check in checks], [2, 2, 5])
+        self.assertEqual(
+            drifted_lines(checks), [("src/shop/orders.py", 5, "return x", "def title(order):")]
+        )
+
+    def test_a_line_past_the_end_of_the_file_has_drifted(self):
+        checkout = self.fetch()
+        fixture = self.fixture(TRACEBACK.replace("line 3", "line 300"))
+        checks = check_lines(map_frames(fixture, checkout), checkout)
+        self.assertEqual(
+            drifted_lines(checks), [("src/shop/views.py", 300, "return order.title", "")]
+        )
+
+
+class BuildExceptionTest(ReplayTestCase):
+
+    def build(self, traceback=LONG_TRACEBACK, **changes):
+        fixture, checkout = self.fixture(traceback, **changes), self.fetch()
+        return build_exception(fixture, map_frames(fixture, checkout), checkout), checkout
+
+    def test_the_frames_are_the_recorded_ones(self):
+        exception, checkout = self.build()
+        orders = str(checkout / "src/shop/orders.py")
+        self.assertEqual(
+            [frame[:3] for frame in traceback.extract_tb(exception.__traceback__)],
+            [
+                ("/usr/lib/python3.8/contextlib.py", 75, "inner"),
+                (
+                    "/v/lib/python3.8/site-packages/django/core/handlers/base.py",
+                    197,
+                    "_get_response",
+                ),
+                (orders, 2, "titles"),
+                (orders, 2, "<listcomp>"),
+                (orders, 6, "title"),
+            ],
+        )
+
+    def test_only_frames_in_the_checkout_are_project_frames(self):
+        exception, checkout = self.build()
+        with override_settings(**index_settings(self.fixture(), checkout, "unused")):
+            frames = extract_project_frames(exception)
+        self.assertEqual([frame.name for frame in frames], ["titles", "<listcomp>", "title"])
+        # Which is what retrieval searches for.
+        self.assertIn("return order.title.strip()", build_query_text(exception, frames[-1]))
+
+    def test_the_class_name_and_message(self):
+        for name, class_name, message in (
+            ("AttributeError", "AttributeError", "a"),
+            ("KeyError", "KeyError", "'a'"),
+            ("Order.DoesNotExist", "DoesNotExist", ""),
+        ):
+            with self.subTest(name):
+                exception, _ = self.build(expected_exception=name, exception_message=message)
+                self.assertEqual(type(exception).__name__, class_name)
+                self.assertEqual(str(exception), message)
+
+    def test_a_frame_without_a_line_number(self):
+        exception, _ = self.build(DEBUG_PAGE_TRACEBACK)
+        frames = traceback.extract_tb(exception.__traceback__)
+        self.assertEqual([frame.lineno for frame in frames], [3, 0, 9])
+
+
+class RecordedTextTest(ReplayTestCase):
+    """The traceback part of the prompt, which the package formats."""
+
+    def format(self, text, limit=3000):
+        from explain_errors.tracebacks import format_traceback
+
+        fixture, checkout = self.fixture(text), self.fetch()
+        mapped = map_frames(fixture, checkout)
+        exception = build_exception(fixture, mapped, checkout)
+        with recorded_text(fixture, mapped):
+            return format_traceback(exception, limit)
+
+    def test_a_short_traceback_is_unchanged(self):
+        for text in (TRACEBACK, LONG_TRACEBACK):
+            self.assertEqual(self.format(text), text)
+
+    def test_only_the_last_of_chained_exceptions(self):
+        # As for a live exception.
+        self.assertEqual(self.format(test_eval_real_world.ScrubTracebackTest.CHAINED), TRACEBACK)
+
+    def test_the_debug_page_keeps_its_ending(self):
+        text = self.format(DEBUG_PAGE_TRACEBACK)
+        self.assertTrue(text.endswith("\nException Type: ValueError at /orders/\nException Value: a\n"))
+
+    def test_library_frames_of_the_other_machine_are_cut_first(self):
+        text = self.format(LONG_TRACEBACK, len(LONG_TRACEBACK) - 1)
+        self.assertIn("  ... 1 library frames omitted ...\n", text)
+        self.assertNotIn("contextlib.py", text)
+        self.assertIn("django/core/handlers/base.py", text)
+        project = LONG_TRACEBACK.partition("**callback_kwargs)\n")[2]
+        self.assertTrue(text.endswith(project))
+
+    def test_windows_library_frames_are_cut_too(self):
+        text = LONG_TRACEBACK.replace("/usr/lib/python3.8/", "C:\\Python38\\lib\\").replace(
+            "/v/lib/python3.8/site-packages/django/core/", r"C:\v\Lib\site-packages\django\core" "\\"
+        )
+        self.assertIn("... 2 library frames omitted ...", self.format(text, 500))
+
+    def test_a_project_that_was_installed_is_not_a_library(self):
+        text = LONG_TRACEBACK.replace("/srv/acme/src/", "/v/lib/python3.8/site-packages/")
+        formatted = self.format(text, len(text) - 200)
+        self.assertIn("... 2 library frames omitted ...", formatted)
+        self.assertEqual(formatted.count("/shop/orders.py"), 3)
+        # Too short for the project's frames, of which none is left out.
+        self.assertNotIn("omitted", self.format(text, 300))
+
+    def test_the_tail_is_kept_when_the_project_frames_are_too_long(self):
+        text = self.format(LONG_TRACEBACK, 100)
+        self.assertEqual(text, "...(truncated)...\n" + LONG_TRACEBACK[-100:])
+
+
+class ClientTestCase(ReplayTestCase):
+
+    def setUp(self):
+        super().setUp()
+        settings = override_settings(DEBUG=True, EXPLAIN_ERRORS_PRINT_STDOUT=False)
+        settings.enable()
+        self.addCleanup(settings.disable)
+        self.client = fake_client()
+        for patcher in (
+            patch("openai.OpenAI", return_value=self.client),
+            patch.dict(os.environ, {"OPENAI_API_KEY": "test-key"}),
+        ):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def get_index(self, **options):
+        """get_index() for the fixture changed by `options`, and its output."""
+        allow_cost = options.pop("allow_cost", False)
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            info = get_index(self.fixture(**options), self.fetch(), allow_cost)
+        return info, output.getvalue()
+
+    def embedded(self):
+        """Every text sent to be embedded so far."""
+        return [
+            text for call in self.client.embeddings.create.call_args_list
+            for text in call.kwargs["input"]
+        ]
+
+
+class PromptTest(ClientTestCase):
+
+    TRACEBACK = LONG_TRACEBACK.replace("'title'\n", "'title' password=hunter2\n")
+
+    def call(self, rag_enabled):
+        """The prompt sent to the model, and the record of the call."""
+        fixture = self.fixture(
+            self.TRACEBACK,
+            exception_message=FIXTURE["exception_message"] + " password=hunter2",
+        )
+        checkout = self.fetch()
+        index_path = "unused"
+        if rag_enabled:
+            index_path = self.get_index()[0].path
+        mapped = map_frames(fixture, checkout)
+        with override_settings(
+            EXPLAIN_ERRORS_RAG_ENABLED=rag_enabled, **index_settings(fixture, checkout, index_path)
+        ):
+            record = record_call(
+                ExplainErrorsMiddleware(get_response=None), fixture, mapped,
+                build_exception(fixture, mapped, checkout), rag_enabled, run_index=0,
+            )
+        [call] = self.client.chat.completions.create.call_args_list
+        return call.kwargs["messages"][-1]["content"], record
+
+    def test_without_rag(self):
+        before = set(sys.modules)
+        prompt, record = self.call(rag_enabled=False)
+        sanitized = self.TRACEBACK.replace("password=hunter2", "[REDACTED]")
+        intro = "Explain the following Django error in simple terms:\n\n"
+        self.assertEqual(prompt, intro + sanitized)
+        self.assertEqual(record["traceback"], sanitized)
+        self.assertEqual(record["explanation"], "Mocked explanation.")
+        self.assertEqual((record["prompt_tokens"], record["completion_tokens"]), (10, 5))
+        self.assertFalse(record["generation_failed"])
+        self.assertIsNone(record["generation_error"])
+        self.assertGreaterEqual(record["latency_seconds"], 0)
+        self.assertNotIn("retrieval", record)
+        self.assert_nothing_ran(before)
+
+    @requires_sqlite_vec
+    def test_with_rag(self):
+        before = set(sys.modules)
+        prompt, record = self.call(rag_enabled=True)
+        traceback, _, source = prompt.partition("\n\nRelevant project source:\n\n")
+        self.assertTrue(traceback.endswith(record["traceback"]))
+        checkout = self.fetch()
+        self.assertIn(f"--- {checkout / 'src/shop/views.py'}:1-3 ---\n{VIEWS.rstrip()}", source)
+        self.assertNotIn("hunter2", prompt)
+        returned = [c for c in record["retrieval"]["candidates"] if c["returned"]]
+        self.assertEqual(len(returned), 3)
+        # The query: the recorded error, and the source around the last frame.
+        query = self.embedded()[-1]
+        self.assertTrue(query.startswith("AttributeError: 'NoneType' object has no"), query)
+        self.assertIn("def title(order):\n    return order.title.strip()", query)
+        self.assertNotIn("hunter2", query)
+        self.assert_nothing_ran(before)
+
+    def test_a_failed_generation(self):
+        self.client.chat.completions.create.side_effect = RuntimeError("no luck")
+        with contextlib.redirect_stdout(io.StringIO()):
+            _, record = self.call(rag_enabled=False)
+        self.assertIsNone(record["explanation"])
+        self.assertTrue(record["generation_failed"])
+        self.assertEqual(record["generation_error"], "no luck")
+
+    def test_the_package_is_left_as_it_was(self):
+        self.call(rag_enabled=False)
+        self.assertIs(sys.modules["explain_errors.tracebacks"].traceback, traceback)
+
+    def assert_nothing_ran(self, before):
+        self.assertFalse(self.trap.exists())
+        for name in set(sys.modules) - before:
+            file = getattr(sys.modules[name], "__file__", None) or ""
+            self.assertFalse(file.startswith(str(self.tmp)), name)
+        self.assertFalse([path for path in sys.path if path.startswith(str(self.tmp))])
+
+
+@requires_sqlite_vec
+class IndexTest(ClientTestCase):
+
+    def test_what_is_indexed(self):
+        for path in (
+            "tests/a.py", "test/a.py", "migrations/a.py", "locale/a.txt", "static/a.txt", "notes.txt",
+            "logo.svg",
+        ):
+            self.write(f"src/shop/{path}", f"x = {path!r}\n")
+        self.write("docs/a.txt", "outside source_paths")
+        self.sha = self.commit()
+        info, output = self.get_index(index_exclude=("src/shop/no*.txt",))
+        self.assertEqual((info.files, info.chunks, info.reused), (3, 4, False))
+        self.assertEqual(
+            sorted(self.embedded()),
+            sorted([VIEWS.rstrip(), *ORDERS.rstrip().split("\n\n\n"), "class Order:\n    pass"]),
+        )
+        self.assertRegex(output, r"^acme_no_orders: indexing 3 files, 4 chunks, estimated cost \$0\.0")
+        self.assertEqual(self.get_index(index_exclude_dirs=("test",))[0].files, 3 + 5)
+
+    def test_a_second_call_reuses_the_index(self):
+        first, _ = self.get_index()
+        self.assertTrue(first.path.is_file())
+        self.assertIn(self.checkouts_dir, first.path.parents)
+        self.client.embeddings.create.reset_mock()
+        second, output = self.get_index()
+        self.assertEqual(second, first._replace(reused=True))
+        self.assertIn("reusing", output)
+        self.client.embeddings.create.assert_not_called()
+
+    def test_what_rebuilds_the_index(self):
+        first, _ = self.get_index()
+        paths = {first.path}
+        for changes, settings in (
+            ({"index_exclude": ("src/shop/models.py",)}, {}),
+            ({"index_exclude_dirs": ("static",)}, {}),
+            ({"source_paths": ("src",)}, {}),
+            ({}, {"EXPLAIN_ERRORS_RAG_EMBED_MODEL": "text-embedding-3-large"}),
+            # Stands in for a change to the package's sanitizing or chunking.
+            ({}, {"EXPLAIN_ERRORS_REDACT_PATTERNS": ["strip"]}),
+        ):
+            with self.subTest(changes=changes, settings=settings), override_settings(**settings):
+                info, _ = self.get_index(**changes)
+                self.assertFalse(info.reused)
+                self.assertNotIn(info.path, paths)
+                paths.add(info.path)
+
+    def test_the_cost_cap(self):
+        with patch.object(index_module, "MAX_INDEX_COST", 1e-9):
+            with self.assertRaisesRegex(IndexBuildError, "acme_no_orders: .* cost"):
+                self.get_index()
+            self.client.embeddings.create.assert_not_called()
+            info, _ = self.get_index(allow_cost=True)
+            self.assertTrue(info.path.is_file())
+            # Already paid for.
+            self.assertTrue(self.get_index()[0].reused)
+
+    def test_the_estimate(self):
+        size = sum(map(len, [VIEWS.rstrip(), *ORDERS.rstrip().split("\n\n\n"), "class Order:\n    pass"]))
+        for model, price in (("text-embedding-3-small", 0.02), ("unknown", 0.13)):
+            with self.subTest(model), override_settings(EXPLAIN_ERRORS_RAG_EMBED_MODEL=model):
+                self.assertAlmostEqual(self.get_index()[0].cost, size / 3 / 1e6 * price, places=12)
+
+    def test_nothing_to_index(self):
+        with self.assertRaisesRegex(IndexBuildError, "nothing to index"):
+            self.get_index(index_exclude=("*",))
+
+    def test_a_failed_embedding_call(self):
+        import openai
+
+        self.client.embeddings.create.side_effect = openai.OpenAIError("too many tokens")
+        with self.assertRaisesRegex(IndexBuildError, "acme_no_orders: .*too many tokens"):
+            self.get_index()
+        self.client.embeddings.create.side_effect = None
+
+
+class RunTest(ReplayTestCase):
+    """The entry point, in a process of its own: it sets up Django itself."""
+
+    def setUp(self):
+        super().setUp()
+        self.fixtures_dir = self.tmp / "fixtures"
+        self.fixtures_dir.mkdir()
+        # The loader only accepts GitHub URLs, so git is told where this one is.
+        self.gitconfig = self.tmp / "gitconfig"
+        self.gitconfig.write_text(
+            f'[url "{self.repo_url}"]\n\tinsteadOf = {FIXTURE["repo_url"]}\n', encoding="utf-8"
+        )
+
+    def write_fixture(self, **changes):
+        directory = self.fixtures_dir / FIXTURE["name"]
+        directory.mkdir()
+        values = {**FIXTURE, "pre_fix_sha": self.sha, **changes}
+        (directory / "fixture.json").write_text(json.dumps(values), encoding="utf-8")
+        (directory / "traceback.txt").write_text(TRACEBACK, encoding="utf-8")
+        (directory / "fix.diff").write_text(FIX_DIFF, encoding="utf-8")
+
+    def run_main(self, *options):
+        env = {**os.environ, "GIT_CONFIG_GLOBAL": str(self.gitconfig)}
+        env.pop("DJANGO_SETTINGS_MODULE", None)
+        return subprocess.run(
+            [sys.executable, "-m", "tests._eval_real_world_e2e_runner", str(self.tmp), *options],
+            cwd=REPO_ROOT, env=env, timeout=180,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True,
+        )
+
+    def results(self):
+        return list((self.tmp / "results").glob("*"))
+
+    def test_no_fixtures(self):
+        result = self.run_main("--runs", "3")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("No real-world fixtures", result.stdout)
+        self.assertEqual(self.results(), [])
+
+    @requires_sqlite_vec
+    def test_the_results_file(self):
+        self.write_fixture()
+        result = self.run_main("--runs", "2", "--fixture", FIXTURE["name"])
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertFalse(self.trap.exists())
+        [path] = self.results()
+        self.assertRegex(path.name, r"^real-world-\d{8}T\d{6}Z\.json$")
+        data = json.loads(path.read_text(encoding="utf-8"))
+        self.assertEqual(data["fixture_set"], "real_world")
+        self.assertRegex(data["git_sha"], "^[0-9a-f]{40}$")
+        self.assertEqual(data["generator_model"], "gpt-6-luna")
+        self.assertEqual(data["embedding_model"], "text-embedding-3-small")
+        self.assertEqual(data["runs"], 2)
+        fixture = data["fixtures"][FIXTURE["name"]]
+        self.assertEqual(fixture["commit"], self.sha)
+        self.assertEqual(fixture["repo_url"], FIXTURE["repo_url"])
+        self.assertEqual((fixture["frames"]["total"], fixture["frames"]["mapped"]), (2, 1))
+        [unmapped] = fixture["frames"]["unmapped"]
+        self.assertEqual((unmapped["function"], unmapped["candidates"]), ("_get_response", []))
+        self.assertEqual(fixture["line_drift"], {"matches": 1, "mismatches": []})
+        self.assertEqual((fixture["index"]["files"], fixture["index"]["chunks"]), (3, 4))
+        self.assertFalse(fixture["index"]["reused"])
+
+        self.assertEqual(
+            [(call["rag_enabled"], call["run_index"]) for call in data["calls"]],
+            [(False, 0), (False, 1), (True, 0), (True, 1)],
+        )
+        for call in data["calls"]:
+            self.assertEqual(call["fixture"], FIXTURE["name"])
+            self.assertEqual(call["explanation"], "Mocked explanation.")
+            self.assertEqual(call["traceback"], TRACEBACK)
+            self.assertEqual(bool(call.get("retrieval")), call["rag_enabled"])
+
+    @requires_sqlite_vec
+    def test_a_leak_stops_the_run(self):
+        self.write("src/shop/notes.txt", "return render_empty_order_page(request)")
+        self.sha = self.commit()
+        self.write_fixture()
+        result = self.run_main()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("LEAK src/shop/notes.txt:1: ", result.stderr)
+        self.assertEqual(self.results(), [])
+
+    def test_an_unknown_fixture(self):
+        self.write_fixture()
+        result = self.run_main("--fixture", "another")
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("no fixture named another", result.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()
