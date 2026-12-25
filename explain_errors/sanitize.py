@@ -84,8 +84,11 @@ def _compiled_patterns():
     return patterns
 
 
-def sanitize_traceback(tb: str) -> str:
+def sanitize_traceback(tb: str, preserve_lines: bool = False) -> str:
     """Redact secrets and PII from a traceback string.
+
+    A redacted value can span line breaks. With `preserve_lines`, those line
+    breaks are kept after the replacement, so line numbers still match `tb`.
 
     INVARIANT: every string sent to an external service or written to a
     persistent index (future RAG layer) MUST pass through this function first.
@@ -97,7 +100,10 @@ def sanitize_traceback(tb: str) -> str:
     def redact(match):
         if match.groupdict().get("safe"):
             return match.group(0)
-        return match.expand(replacement)
+        redacted = match.expand(replacement)
+        if preserve_lines:
+            redacted += "\n" * (match.group(0).count("\n") - redacted.count("\n"))
+        return redacted
 
     for pattern in _compiled_patterns():
         tb = pattern.sub(redact, tb)

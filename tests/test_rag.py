@@ -16,8 +16,13 @@ from django.test import (
 
 from explain_errors.middleware import ExplainErrorsMiddleware
 from explain_errors.rag.indexer import (
+    EMBED_BATCH_CHARS,
+    MAX_CHUNK_CHARS,
+    _embed_texts,
+    _sanitize_chunk,
     build_index,
     chunk_by_lines,
+    chunk_file,
     chunk_python_text,
     EmbeddingCountMismatchError,
     discover_files,
@@ -122,6 +127,149 @@ class IndexerChunkingTest(SimpleTestCase):
         self.assertEqual(len(chunks), 2)
         self.assertEqual(chunks[0][:2], (1, 80))
         self.assertEqual(chunks[1][:2], (61, 100))
+
+
+def _oversized_class(lines, width):
+    """Source with a class of `lines` lines, each unique and about `width`
+    characters, starting on line 4."""
+    body = [f"    field_{i:05d} = {'x' * width!r}" for i in range(1, lines)]
+    return "\n".join(["import os", "", "", "class Big:", *body, "", "", "x = 1"])
+
+
+def _capped_chunks(text):
+    """What build_index makes of one Python file: chunked, redacted, capped."""
+    return [
+        piece for chunk in chunk_python_text(text) for piece in _sanitize_chunk(*chunk)
+    ]
+
+
+class IndexerChunkCapTest(SimpleTestCase):
+
+    def assertLinesCovered(self, pieces, start, end):
+        covered = {n for first, last, _ in pieces for n in range(first, last + 1)}
+        self.assertEqual(covered, set(range(start, end + 1)))
+
+    def test_oversized_class_is_split_into_line_windows(self):
+        source = _oversized_class(lines=300, width=40)
+        self.assertGreater(len(chunk_python_text(source)[0][2]), MAX_CHUNK_CHARS)
+
+        pieces = _capped_chunks(source)
+
+        self.assertEqual(
+            [piece[:2] for piece in pieces],
+            [(4, 83), (64, 143), (124, 203), (184, 263), (244, 303)],
+        )
+        source_lines = source.splitlines()
+        for start, end, text in pieces:
+            self.assertLessEqual(len(text), MAX_CHUNK_CHARS)
+            self.assertEqual(text, "\n".join(source_lines[start - 1:end]))
+
+    def test_window_over_the_cap_is_split_at_line_breaks(self):
+        source = _oversized_class(lines=300, width=200)
+
+        pieces = _capped_chunks(source)
+
+        source_lines = source.splitlines()
+        for start, end, text in pieces:
+            self.assertLessEqual(len(text), MAX_CHUNK_CHARS)
+            self.assertEqual(text, "\n".join(source_lines[start - 1:end]))
+        self.assertLinesCovered(pieces, 4, 303)
+
+    def test_class_at_the_cap_is_unchanged_and_one_over_is_split(self):
+        head = "class Big:\n    a = 1\n    b = '"
+        at_cap = head + "x" * (MAX_CHUNK_CHARS - len(head) - 1) + "'"
+        self.assertEqual(len(at_cap), MAX_CHUNK_CHARS)
+
+        self.assertEqual(_capped_chunks(at_cap), [(1, 3, at_cap)])
+        self.assertGreater(len(_capped_chunks(at_cap[:-1] + "x'")), 1)
+
+    def test_very_long_line_is_cut_mid_line_without_losing_text(self):
+        long_line = "# " + "word " * 5000 + "end"
+        for name in ("page.html", "notes.txt", "data.py"):
+            with self.subTest(name), tempfile.TemporaryDirectory() as tmp:
+                path = os.path.join(tmp, name)
+                with open(path, "w") as f:
+                    f.write(f"first\n{long_line}\nlast\n")
+
+                pieces = [
+                    piece for chunk in chunk_file(path) for piece in _sanitize_chunk(*chunk)
+                ]
+
+                self.assertTrue(all(len(p[2]) <= MAX_CHUNK_CHARS for p in pieces))
+                self.assertEqual(
+                    [piece[:2] for piece in pieces],
+                    [(1, 1), (2, 2), (2, 2), (2, 2), (2, 3)],
+                )
+                self.assertEqual(
+                    "".join(piece[2] for piece in pieces), f"first{long_line}\nlast"
+                )
+
+    def test_cap_applies_to_the_redacted_text(self):
+        source = "class Big:\n" + "    auth=1\n" * 700
+        self.assertLess(len(source), MAX_CHUNK_CHARS)
+
+        pieces = _capped_chunks(source)
+
+        self.assertGreater(len(pieces), 1)
+        self.assertTrue(all(len(p[2]) <= MAX_CHUNK_CHARS for p in pieces))
+        self.assertLinesCovered(pieces, 1, 701)
+
+    def test_secret_across_a_window_boundary_is_redacted_and_lines_stay_correct(self):
+        lines = _oversized_class(lines=300, width=40).splitlines()
+        # The second window starts on line 64, right after the key.
+        lines[62:64] = ['    conf = {"password":', '        "hunter2-secret"}']
+
+        pieces = _capped_chunks("\n".join(lines))
+
+        self.assertNotIn("hunter2-secret", "".join(piece[2] for piece in pieces))
+        self.assertLinesCovered(pieces, 4, 303)
+        for start, _, text in pieces:
+            for number, line in enumerate(text.split("\n"), start):
+                if "field_" in line:
+                    self.assertEqual(line, lines[number - 1])
+
+
+class EmbedTextsBatchingTest(SimpleTestCase):
+
+    def _embed(self, texts):
+        """Embed each text as [its leading number]; return the vectors and
+        the list of texts in each request."""
+        client = MagicMock()
+        client.embeddings.create.side_effect = lambda model, input: MagicMock(
+            data=[MagicMock(embedding=[int(text.split()[0])]) for text in input]
+        )
+        vectors = _embed_texts(client, "test-model", texts)
+        calls = client.embeddings.create.call_args_list
+        return vectors, [call.kwargs["input"] for call in calls]
+
+    def test_large_texts_are_sent_in_several_requests_in_order(self):
+        texts = [f"{i} ".ljust(MAX_CHUNK_CHARS, "x") for i in range(100)]
+
+        vectors, requests = self._embed(texts)
+
+        self.assertEqual([len(request) for request in requests], [31, 31, 31, 7])
+        for request in requests:
+            self.assertLessEqual(sum(map(len, request)), EMBED_BATCH_CHARS)
+        self.assertEqual([text for request in requests for text in request], texts)
+        self.assertEqual(vectors, [[i] for i in range(100)])
+
+    def test_request_is_filled_up_to_exactly_the_budget(self):
+        half = EMBED_BATCH_CHARS // 2
+        texts = [f"{i} ".ljust(half, "x") for i in range(3)]
+
+        vectors, requests = self._embed(texts)
+
+        self.assertEqual([len(request) for request in requests], [2, 1])
+        self.assertEqual(vectors, [[0], [1], [2]])
+
+    def test_small_texts_still_go_100_per_request(self):
+        vectors, requests = self._embed([str(i) for i in range(250)])
+
+        self.assertEqual([len(request) for request in requests], [100, 100, 50])
+        self.assertEqual(vectors, [[i] for i in range(250)])
+
+    def test_no_texts_send_no_request(self):
+        self.assertEqual(self._embed([]), ([], []))
 
 
 class IndexerDiscoveryTest(SimpleTestCase):
@@ -251,6 +399,35 @@ class IndexerBuildTest(SimpleTestCase):
             self.assertEqual(
                 sorted(os.listdir(tmp)), ["app.py"], "no index or temp file left"
             )
+
+    def test_build_index_sends_and_stores_no_text_over_the_cap(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with open(os.path.join(tmp, "app.py"), "w") as f:
+                f.write(_oversized_class(lines=300, width=200))
+            index_path = os.path.join(tmp, "index.db")
+            embed_client = _mock_embed_client([0.1, 0.2, 0.3])
+
+            with override_settings(
+                EXPLAIN_ERRORS_RAG_INCLUDE=[tmp],
+                EXPLAIN_ERRORS_RAG_INDEX_PATH=index_path,
+            ), patch(
+                "explain_errors.rag.indexer.get_embeddings_client",
+                return_value=embed_client,
+            ):
+                result = build_index()
+
+            with VectorStore(index_path) as store:
+                rows = store.query([0.1, 0.2, 0.3], 1000)
+
+        sent = [
+            text
+            for call in embed_client.embeddings.create.call_args_list
+            for text in call.kwargs["input"]
+        ]
+        self.assertGreater(len(sent), 1)
+        self.assertLessEqual(max(map(len, sent)), MAX_CHUNK_CHARS)
+        self.assertEqual(result["chunks_embedded"], len(sent))
+        self.assertCountEqual([row["chunk_text"] for row in rows], sent)
 
     def test_build_index_redacts_secrets_in_stored_chunk_text(self):
         with tempfile.TemporaryDirectory() as tmp:

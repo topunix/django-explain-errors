@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- `build_error_index` no longer fails on projects with a very large top-level class or function. Large classes and functions are now split into pieces of at most 8,000 characters, and so are very long lines in any indexed file. Each embedding request is also limited by total size, not only by number of chunks. An existing index is unchanged until `build_error_index` is run again.
+
 ## 0.13.0 (2026-12-21)
 
 ### Added
