@@ -1,0 +1,242 @@
+"""Tests for the storage of fixtures drawn from real projects
+(evals/real_world/).
+
+No network: every fixture and every source repository here is made up and
+created in a temporary directory.
+"""
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+from evals.real_world.loader import FIXTURES_DIR, FixtureError, load_fixtures
+from evals.real_world.tracebacks import names_file
+
+TRACEBACK = """\
+Traceback (most recent call last):
+  File "/usr/lib/python3.12/site-packages/django/core/handlers/base.py", line 197, in _get_response
+    response = wrapped_callback(request, *callback_args, **callback_kwargs)
+  File "/home/user/acme/src/shop/views.py", line 3, in latest_order
+    return order.title
+AttributeError: 'NoneType' object has no attribute 'title'
+"""
+
+FIX_DIFF = """\
+diff --git a/src/shop/views.py b/src/shop/views.py
+--- a/src/shop/views.py
++++ b/src/shop/views.py
+@@ -1,3 +1,5 @@
+ def latest_order(request):
+     order = find_latest_order(request)
++    if order is None:
++        return render_empty_order_page(request)
+     return order.title
+"""
+
+FIXTURE = {
+    "name": "acme_no_orders",
+    "repo_url": "https://github.com/acme/shop",
+    "license": "BSD-3-Clause",
+    "issue_url": "https://github.com/acme/shop/issues/4321",
+    "fix_url": "https://github.com/acme/shop/pull/4330",
+    "pre_fix_sha": "a" * 40,
+    "fix_sha": "b" * 40,
+    "expected_exception": "AttributeError",
+    "expected_cause": "latest_order uses the order without checking for None",
+    "expected_fix_locations": ["src/shop/views.py:latest_order"],
+    "fix_in_traceback": True,
+    "source_paths": ["src/shop"],
+    "index_exclude": [],
+}
+
+
+class LoaderTest(unittest.TestCase):
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.fixtures_dir = Path(tmp.name)
+
+    def write(self, traceback=TRACEBACK, fix_diff=FIX_DIFF, directory="acme_no_orders", **changes):
+        path = self.fixtures_dir / directory
+        path.mkdir(exist_ok=True)
+        (path / "fixture.json").write_text(json.dumps({**FIXTURE, **changes}), encoding="utf-8")
+        (path / "traceback.txt").write_bytes(traceback.encode("utf-8"))
+        (path / "fix.diff").write_bytes(fix_diff.encode("utf-8"))
+        return path
+
+    def assert_rejected(self, field):
+        with self.assertRaises(FixtureError) as caught:
+            load_fixtures(self.fixtures_dir)
+        self.assertRegex(str(caught.exception), rf"(?m)^acme_no_orders: {field}: ")
+
+    def test_a_valid_fixture(self):
+        self.write(fix_diff=FIX_DIFF.replace("\n", "\r\n"))
+        (self.fixtures_dir / ".gitkeep").touch()
+        [fixture] = load_fixtures(self.fixtures_dir)
+        self.assertEqual(fixture.name, "acme_no_orders")
+        self.assertEqual(fixture.expected_fix_locations, ("src/shop/views.py:latest_order",))
+        self.assertEqual(fixture.traceback, TRACEBACK)
+        self.assertEqual(fixture.fix_diff, FIX_DIFF.replace("\n", "\r\n"))
+
+    def test_fixtures_come_in_name_order(self):
+        for name in ("b", "c", "a"):
+            self.write(directory=name, name=name)
+        self.assertEqual([f.name for f in load_fixtures(self.fixtures_dir)], ["a", "b", "c"])
+
+    def test_licenses(self):
+        for license in ("MIT", "BSD-2-Clause", "BSD-3-Clause", "Apache-2.0"):
+            self.write(license=license)
+            self.assertEqual(load_fixtures(self.fixtures_dir)[0].license, license)
+        for license in ("GPL-3.0-only", "BSD", "mit"):
+            with self.subTest(license):
+                self.write(license=license)
+                self.assert_rejected("license")
+
+    def test_hashes(self):
+        for field in ("pre_fix_sha", "fix_sha"):
+            for sha in ("a" * 39, "a" * 41, "g" * 40, "a" * 40 + "\n"):
+                with self.subTest(field=field, sha=sha):
+                    self.write(**{field: sha})
+                    self.assert_rejected(field)
+
+    def test_repo_url(self):
+        for url in (
+            "http://github.com/acme/shop",
+            "git@github.com:acme/shop",
+            "https://gitlab.com/acme/shop",
+            "https://github.com.example.org/acme/shop",
+            "https://github.com/acme",
+            "https://github.com/acme/shop.git",
+        ):
+            with self.subTest(url):
+                self.write(repo_url=url)
+                self.assert_rejected("repo_url")
+
+    def test_issue_and_fix_urls(self):
+        for field, url in (
+            ("issue_url", "https://github.com/acme/shop/pull/4321"),
+            ("issue_url", "https://github.com/other/shop/issues/4321"),
+            ("fix_url", "https://github.com/acme/shop/commit/" + "b" * 40),
+        ):
+            with self.subTest(url):
+                self.write(**{field: url})
+                self.assert_rejected(field)
+
+    def test_missing_files(self):
+        for filename in ("traceback.txt", "fix.diff", "fixture.json"):
+            with self.subTest(filename):
+                (self.write() / filename).unlink()
+                self.assert_rejected(filename)
+
+    def test_fixture_json_shape(self):
+        path = self.write() / "fixture.json"
+        without_cause = {k: v for k, v in FIXTURE.items() if k != "expected_cause"}
+        for text in ("{", "[]", json.dumps(without_cause), json.dumps({**FIXTURE, "extra": 1})):
+            with self.subTest(text[:20]):
+                path.write_text(text, encoding="utf-8")
+                self.assert_rejected("fixture.json")
+
+    def test_field_types(self):
+        for field, value in (
+            ("fix_in_traceback", "true"),
+            ("source_paths", "src"),
+            ("index_exclude", [1]),
+            ("expected_cause", ""),
+            ("name", "another_name"),
+        ):
+            with self.subTest(field):
+                self.write(**{field: value})
+                self.assert_rejected(field)
+
+    def test_number_of_entries(self):
+        location = "src/shop/views.py:latest_order"
+        self.write(expected_fix_locations=[location, "src/shop/urls.py"])
+        self.assertEqual(len(load_fixtures(self.fixtures_dir)), 1)
+        for field, value in (
+            ("expected_fix_locations", []),
+            ("expected_fix_locations", [location] * 3),
+            ("source_paths", []),
+        ):
+            with self.subTest(field=field, value=value):
+                self.write(**{field: value})
+                self.assert_rejected(field)
+
+    def test_traceback_without_the_header(self):
+        self.write(traceback=TRACEBACK.partition("\n")[2])
+        self.assert_rejected("traceback.txt")
+
+    def test_traceback_with_a_user_name(self):
+        for path in (
+            "/home/jdoe/acme/src/shop/views.py",
+            "/Users/jdoe/acme/src/shop/views.py",
+            r"C:\Users\Jane Doe\acme\src\shop\views.py",
+        ):
+            with self.subTest(path):
+                self.write(TRACEBACK.replace("/home/user/acme/src/shop/views.py", path))
+                self.assert_rejected("traceback.txt")
+
+    def test_traceback_with_log_prefixes(self):
+        for prefix in (
+            "Jan  2 10:11:12 web gunicorn[123]: ",
+            "2026-01-02T10:11:12.123456+00:00 app[web.1]: ",
+            "2026-01-02T10:11:12.123456789Z ",
+            "2026-01-02T10:11:12.123456789Z stderr F ",
+            "web_1  | ",
+            "[pod/web-0/app] ",
+        ):
+            with self.subTest(prefix):
+                self.write("".join(prefix + line for line in TRACEBACK.splitlines(True)))
+                self.assert_rejected("traceback.txt")
+
+    def test_fix_in_traceback_disagrees(self):
+        self.write(fix_in_traceback=False)
+        self.assert_rejected("fix_in_traceback")
+        self.write(expected_fix_locations=["src/shop/urls.py"])
+        self.assert_rejected("fix_in_traceback")
+
+    def test_paths_that_leave_the_checkout(self):
+        for field in ("source_paths", "index_exclude", "expected_fix_locations"):
+            for path in ("/etc", "../other", "src/../../other", r"src\..\..", ""):
+                with self.subTest(field=field, path=path):
+                    self.write(**{field: [path]})
+                    self.assert_rejected(field)
+        self.write(source_paths=["C:/src"])
+        self.assert_rejected("source_paths")
+
+    def test_the_real_fixtures_directory_is_empty(self):
+        self.assertEqual(load_fixtures(), [])
+
+    def test_every_real_fixture_is_valid(self):
+        directories = sorted(path.name for path in FIXTURES_DIR.iterdir() if path.is_dir())
+        self.assertEqual([fixture.name for fixture in load_fixtures()], directories)
+
+
+class NamesFileTest(unittest.TestCase):
+
+    def test_names_the_file(self):
+        for text, path in (
+            ('File "/srv/acme/src/shop/views.py", line 3', "src/shop/views.py"),
+            # Installed, so without the src directory.
+            ('File "/v/lib/python3.9/site-packages/shop/views.py", line 3', "src/shop/views.py"),
+            # Deployed from a subdirectory of the repository.
+            ('File "/app/shop/views.py", line 3', "backend/shop/views.py"),
+            (r'File "C:\Program Files\acme\shop\views.py", line 3', "shop/views.py"),
+            ('File "./manage.py", line 3', "manage.py"),
+            ("In template /app/templates/shop/a.html, error at line 3", "templates/shop/a.html"),
+            ("TemplateDoesNotExist: shop/a.html", "shop/templates/shop/a.html"),
+        ):
+            with self.subTest(text):
+                self.assertTrue(names_file(text, path))
+
+    def test_does_not_name_the_file(self):
+        for text, path in (
+            ('File "/srv/acme/shop/urls.py", line 3', "shop/views.py"),
+            ('File "/srv/acme/blog/views.py", line 3', "shop/views.py"),
+            # Another package's file with the same last two parts.
+            ('File "/v/site-packages/django/forms/models.py", line 3', "shop/forms/models.py"),
+            ('File "/usr/lib/python3.9/logging/config.py", line 3', "shop/logging/config.py"),
+            ("ImportError: cannot import name 'x' from 'shop.views'", "shop/views.py"),
+        ):
+            with self.subTest(text):
+                self.assertFalse(names_file(text, path))
