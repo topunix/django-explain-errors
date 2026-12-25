@@ -304,6 +304,9 @@ class LoaderTest(unittest.TestCase):
         for fixture in load_fixtures():
             with self.subTest(fixture.name):
                 self.assertIn(f"- URL: {fixture.repo_url}", lines)
+                project = fixture.repo_url.rpartition("/")[2]
+                licenses = FIXTURES_DIR.parent / "licenses" / project
+                self.assertTrue(any(licenses.glob("LICENSE*")), f"no license file in {licenses}")
 
     def test_every_real_fixture_is_valid(self):
         directories = sorted(path.name for path in FIXTURES_DIR.iterdir() if path.is_dir())
