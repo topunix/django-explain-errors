@@ -25,44 +25,15 @@ Sequencing below follows from that.
 
 ## Sequenced queue
 
-Sequencing: eval-fix-validity and real-world-fixtures
-come first, then retrieval-arms-eval, then judge-calibration-set. Results scored by the
-judge before that judge configuration passes calibration are provisional: report them
-as provisional in `evals/README.md`, and apply no decision rule and restate no headline
-result from them. If calibration fails, fix the judge prompt, re-calibrate, and re-run
-them. Then pinned-frame-retrieval as the product payoff of the arms eval, then small
-user-facing items, then docs links. Each run changes one variable relative to the
-previous baseline.
+Sequencing: real-world-fixtures comes first, then retrieval-arms-eval, then
+judge-calibration-set. Results scored by the judge before that judge configuration passes
+calibration are provisional: report them as provisional in `evals/README.md`, and apply no
+decision rule and restate no headline result from them. If calibration fails, fix the judge
+prompt, re-calibrate, and re-run them. Then pinned-frame-retrieval as the product payoff of
+the arms eval, then small user-facing items, then docs links. Each run changes one variable
+relative to the previous baseline.
 
-1. **eval-fix-validity**: a second eval track that asks whether the suggested fix
-   works, not just whether the explanation reads better. For each fixture, the
-   harness (not the package) turns the explanation's suggested fix into a patch,
-   applies it to a temporary copy of `evals/fixture_app/`, re-hits the fixture URL,
-   and records the result. Report four rates per condition (RAG-on and RAG-off):
-   explained (diagnosis matches `expected_cause`), fix proposed, patch applied
-   cleanly, verified.
-   The pass condition is the gap to close first. Fixtures are URLs, not tests, and
-   "no 500 on re-request" is too weak: a patch that wraps the view in
-   `try/except` passes it. Each fixture needs its own oracle (expected status
-   code plus a response assertion, or a small test per fixture) written before any
-   patch is generated.
-   Why it matters: a passing oracle is ground truth that no LLM judge can
-   misread, which answers the judge limitation recorded in `evals/README.md`
-   (correct source-derived details scored as fabrication). It also tests whether
-   RAG's measured value (specificity) carries through to correct fixes, or only
-   to more specific prose.
-   Scope: harness only. A fix-and-verify mode inside the package (patch, apply in
-   a worktree, rerun tests) is out of scope. It overlaps coding agents, which
-   already do this loop, it assumes a failing test exists for a live request, and
-   executing generated code conflicts with the package's human-reader positioning.
-   Relates to: real-world-fixtures, whose stored fix diffs serve as ground truth here.
-   Does not depend on judge-calibration-set: the verified rate comes from per-fixture
-   oracles and not from the judge. Any rate scored by the judge is provisional until
-   calibration passes. Starts on the synthetic fixtures; extend to real-world-fixtures
-   once they exist.
-   Verify: `evals/README.md` on `main` reports a verified-fix rate.
-
-2. **real-world-fixtures** (harness work, not started): add fixtures drawn from real
+1. **real-world-fixtures** (harness work, not started): add fixtures drawn from real
    projects, so results do not rest only on synthetic cases written for the harness.
    Source: public Django repos with a permissive license where a GitHub issue contains a
    traceback and a linked commit fixes it.
@@ -70,7 +41,9 @@ previous baseline.
    - the repo URL and its license;
    - the pre-fix commit SHA (the parent of the fixing commit);
    - the traceback from the issue;
-   - the fix diff, stored as ground truth. eval-fix-validity reuses it.
+   - the fix diff, stored as ground truth. The fix-validity pipeline
+     (`evals/fix_validity.py`) reuses it.
+   Once these fixtures exist, run the fix-validity pipeline on them.
    Source handling, decided: fetch the source at the pinned SHA at harness time instead of
    vendoring whole repos. The repo carries only fixture metadata, the traceback, and the fix
    diff. Fetching needs network at harness time only; the unit test suite stays offline per
@@ -98,7 +71,7 @@ previous baseline.
    2026-12-21 run had only 4 of 45 no-overlap comparisons, from two fixtures.
    Verify: `evals/README.md` on `main` reports a run on the real-world set.
 
-3. **retrieval-arms-eval** (harness work): compare retrieval combinations before building
+2. **retrieval-arms-eval** (harness work): compare retrieval combinations before building
    any of them. Arms:
    - (a) RAG as shipped, the baseline.
    - (b) ast only: pinned frame, no index.
@@ -144,7 +117,7 @@ previous baseline.
    above.
    Verify: `evals/README.md` records a harness run comparing these arms.
 
-4. **judge-calibration-set** (harness work): measure how often the judge agrees with a
+3. **judge-calibration-set** (harness work): measure how often the judge agrees with a
    human, instead of assuming it.
    `evals/spotcheck.py` covers one failure direction only: claims marked "contradicted"
    that still name real source identifiers, on a filtered sample. It never checks claims
@@ -166,7 +139,7 @@ previous baseline.
    the agreement rates in `evals/README.md` next to the results they qualify.
    Verify: `evals/README.md` on `main` reports a judge-human agreement rate.
 
-5. **pinned-frame-retrieval**: the eval harness showed RAG-on can anchor on an adjacent
+4. **pinned-frame-retrieval**: the eval harness showed RAG-on can anchor on an adjacent
    retrieved chunk instead of the one that matters. missing_post_key redirected the fix
    to a retrieved template instead of the view.
    Root cause (code read, Oct 2026): retrieval is vector similarity only. The innermost
@@ -205,7 +178,7 @@ previous baseline.
    Verify: the retriever path on `main` runs the `ast` pinned-frame lookup by default, with
    no switch or flag gating it.
 
-6. **README restructure**: move the "Debug page injection" section up, next to
+5. **README restructure**: move the "Debug page injection" section up, next to
    Usage, and trim Usage step 2, which repeats it; reduce "Async Support" to
    one line in Features; group the Configuration table by purpose (provider,
    output, limits, redaction, language); shorten the tokenizer detail in
@@ -220,7 +193,7 @@ previous baseline.
    Verify: README.md has a Requirements line and the "Debug page injection"
    section appears before "Async Support".
 
-7. **django-docs-links**: cross-reference explanations to official Django documentation.
+6. **django-docs-links**: cross-reference explanations to official Django documentation.
    Ship the cheap version first: a static map of exception type plus context to a docs
    anchor. No index, no embeddings, no build step. A real docs link is verifiable in a way
    generated prose is not, which matters most for the learning audience and shrinks the
@@ -237,7 +210,7 @@ previous baseline.
    or retrieval signal.
    Verify: a docs-map module (for example `explain_errors/docs_links.py`) exists on `main`.
 
-8. **README positioning rewrite**: after non-provisional retrieval-arms-eval results,
+7. **README positioning rewrite**: after non-provisional retrieval-arms-eval results,
    describing whatever retrieval behavior has shipped by then (the outcome of the
    retrieval-default open question may change the positioning text). Not before. The
    README documents shipped behavior; anything earlier is a promise that has to be kept.
