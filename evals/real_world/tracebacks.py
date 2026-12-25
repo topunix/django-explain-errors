@@ -1,7 +1,8 @@
-"""Tracebacks from issues: scrub one for storage, and tell whether it names a
-given file. No I/O.
+"""Tracebacks from issues: scrub one for storage, parse one, and tell whether it
+names a given file. No I/O.
 """
 import re
+from collections import namedtuple
 
 HEADER = "Traceback (most recent call last)"
 
@@ -45,10 +46,23 @@ _HEADER_LINE = re.compile(re.escape(HEADER) + r":?\s*$")
 # Python's own wording, and the debug page's, which adds the exception.
 _CHAINED = re.compile(r"(?:During handling of the|The) above exception\b")
 
-# Up to the directory that installed packages sit in, and a standard library file.
+# Without ", in", it is where a SyntaxError is, not a frame. The debug page has no
+# line number for a frame whose source it could not read.
+_FILE_LINE = re.compile(r' *File "(.+)"(?:, line (\d+))?(?:, in (.+))?')
+_REPEATED = "[Previous line repeated "
+
+# Up to the directory that installed packages sit in, and a standard library file
+# (on Windows, C:/Python39/Lib/json/decoder.py).
 _PACKAGES_DIR = re.compile(r".*/(?:(?:site|dist)-packages|[^/]+\.egg)/")
-_STDLIB_FILE = re.compile(r".*/lib(?:64)?/python\d[\d.]*/")
+_STDLIB_FILE = re.compile(r".*/(?:lib(?:64)?/python\d[\d.]*|[Pp]ython\d[\d.-]*/[Ll]ib)/")
 _PATH_LIKE = re.compile(r"[^\s\"'`(),:;<>=\[\]]+")
+
+# line is 0 and code is "" where the traceback does not have them. text is the
+# frame's lines as recorded.
+Frame = namedtuple("Frame", ["file", "line", "function", "code", "text"])
+
+# ending is what follows the frames, as recorded: the exception.
+ParsedTraceback = namedtuple("ParsedTraceback", ["frames", "ending"])
 
 
 def replace_home_users(text):
@@ -112,9 +126,65 @@ def _traceback_lines(lines):
         yield line
 
 
+def parse_traceback(text):
+    """The ParsedTraceback for `text`, which is a standard traceback or the debug
+    page's copy-and-paste view, from its header on. Of chained exceptions, only
+    the last one counts. Raises ValueError if it has no frames.
+
+    A frame that Python printed once and marked as repeated is one Frame.
+    """
+    lines = text.replace("\r\n", "\n").split("\n")
+    starts = [number for number, line in enumerate(lines) if _CHAINED.match(line)] or [0]
+    blocks, ending = [], []
+    for line in lines[starts[-1] + 1:]:
+        location = None if ending else _FILE_LINE.fullmatch(line)
+        if location and location[3]:
+            blocks.append([line])
+        elif not blocks:
+            continue
+        elif ending or location or (line.strip() and not line.startswith(" ")):
+            ending.append(line)
+        else:
+            blocks[-1].append(line)
+    if not blocks:
+        raise ValueError("no frames")
+    while not blocks[-1][-1].strip():
+        ending.insert(0, blocks[-1].pop())
+    return ParsedTraceback([_frame(block) for block in blocks], "\n".join(ending))
+
+
+def _frame(block):
+    file, line, function = _FILE_LINE.fullmatch(block[0]).groups()
+    code = block[1].strip() if len(block) > 1 else ""
+    if code.startswith(_REPEATED):
+        code = ""
+    return Frame(file, int(line or 0), function, code, "\n".join(block) + "\n")
+
+
+def ends_with_exception(ending, name, message):
+    """Whether `ending`, from a ParsedTraceback, has exception class `name` with
+    `message`, whole. `name` may leave out the module, and `message` may be "".
+    """
+    # The debug page has the class without the module or an enclosing class.
+    page = (
+        rf"Exception Type: {re.escape(name.rpartition('.')[2])}(?: at .*)?\n"
+        rf"Exception Value: ?{re.escape(message)}"
+    )
+    standard = rf"(?:[\w.<>]+\.)?{re.escape(name)}" + (rf": {re.escape(message)}" if message else "")
+    return bool(re.search(rf"^(?:{page}|{standard})\s*$", ending, re.MULTILINE))
+
+
 def names_file(text, path):
     """Whether `text` names the project file at `path`, which is relative to
     the root of the project's repository.
+    """
+    return any(common_parts(token.rstrip("."), path) for token in _PATH_LIKE.findall(text))
+
+
+def common_parts(recorded, path):
+    """How many parts at the end of `recorded`, a path from a traceback, are also
+    at the end of `path`, which is relative to the root of the project's
+    repository. 0 if that is too few for them to be the same file.
 
     The project may have been installed or deployed anywhere, so only the end
     of a path is compared. Under site-packages, everything after it has to
@@ -122,18 +192,32 @@ def names_file(text, path):
     A standard library file never matches. Elsewhere the last two parts are
     enough.
     """
+    recorded = _normalized(recorded)
     wanted = path.split("/")
-    for token in _PATH_LIKE.findall(text):
-        named = re.sub(r"[\\/]+", "/", token.rstrip(".")).removeprefix("./")
-        installed = _PACKAGES_DIR.match(named)
-        if installed:
-            parts = named[installed.end():].split("/")
-            enough = len(parts)
-        elif _STDLIB_FILE.match(named):
-            continue
-        else:
-            parts = named.split("/")
-            enough = min(2, len(parts), len(wanted))
-        if parts[-enough:] == wanted[-enough:]:
-            return True
-    return False
+    installed = _PACKAGES_DIR.match(recorded)
+    if installed:
+        parts = recorded[installed.end():].split("/")
+        enough = len(parts)
+    elif _STDLIB_FILE.match(recorded):
+        return 0
+    else:
+        parts = recorded.split("/")
+        enough = min(2, len(parts), len(wanted))
+    common = 0
+    for part, wanted_part in zip(reversed(parts), reversed(wanted)):
+        if part != wanted_part:
+            break
+        common += 1
+    return common if common >= enough else 0
+
+
+def is_library_file(recorded):
+    """Whether `recorded`, a path from a traceback, is that of an installed
+    package or the standard library, on the machine it was recorded on.
+    """
+    recorded = _normalized(recorded)
+    return bool(_PACKAGES_DIR.match(recorded) or _STDLIB_FILE.match(recorded))
+
+
+def _normalized(recorded):
+    return re.sub(r"[\\/]+", "/", recorded).removeprefix("./")

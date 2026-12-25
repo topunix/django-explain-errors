@@ -23,7 +23,12 @@ from evals.real_world.loader import (
     RealWorldFixture,
     load_fixtures,
 )
-from evals.real_world.tracebacks import names_file, scrub_traceback
+from evals.real_world.tracebacks import (
+    is_library_file,
+    names_file,
+    parse_traceback,
+    scrub_traceback,
+)
 
 TRACEBACK = """\
 Traceback (most recent call last):
@@ -265,6 +270,121 @@ class NamesFileTest(unittest.TestCase):
         ):
             with self.subTest(text):
                 self.assertFalse(names_file(text, path))
+
+
+DEBUG_PAGE_TRACEBACK = """\
+Traceback (most recent call last):
+  File "/srv/shop/cart.py", line 1, in get
+    return items[key]
+
+The above exception ('a') was the direct cause of the following exception:
+  File "/srv/shop/views.py", line 3, in latest_order
+    return order.title
+           ^^^^^^^^^^^
+
+  File "<frozen shop.orders>", in title
+
+  File "/srv/shop/orders.py", line 9, in title
+    raise ValueError(self)
+
+Exception Type: ValueError at /orders/
+Exception Value: a
+"""
+
+
+class ParseTracebackTest(unittest.TestCase):
+
+    def parse(self, text):
+        """The file, line, function and code of each frame, and the ending."""
+        frames, ending = parse_traceback(text)
+        return [frame[:4] for frame in frames], ending
+
+    def test_a_standard_traceback(self):
+        frames, ending = self.parse(TRACEBACK)
+        self.assertEqual(frames, [
+            (
+                "/usr/lib/python3.12/site-packages/django/core/handlers/base.py",
+                197,
+                "_get_response",
+                "response = wrapped_callback(request, *callback_args, **callback_kwargs)",
+            ),
+            ("/home/user/acme/src/shop/views.py", 3, "latest_order", "return order.title"),
+        ])
+        self.assertEqual(ending, "AttributeError: 'NoneType' object has no attribute 'title'\n")
+
+    def test_the_debug_pages_copy_and_paste_view(self):
+        frames, ending = self.parse(DEBUG_PAGE_TRACEBACK)
+        self.assertEqual(frames, [
+            ("/srv/shop/views.py", 3, "latest_order", "return order.title"),
+            ("<frozen shop.orders>", 0, "title", ""),
+            ("/srv/shop/orders.py", 9, "title", "raise ValueError(self)"),
+        ])
+        self.assertEqual(ending, "\nException Type: ValueError at /orders/\nException Value: a\n")
+
+    def test_windows_paths_and_line_endings(self):
+        path = r"C:\Program Files\acme\src\shop\views.py"
+        text = TRACEBACK.replace("/home/user/acme/src/shop/views.py", path)
+        for text in (text, text.replace("\n", "\r\n")):
+            frames, _ = self.parse(text)
+            self.assertEqual(frames[-1], (path, 3, "latest_order", "return order.title"))
+
+    def test_function_names_that_are_not_identifiers(self):
+        for name in ("<module>", "<listcomp>", "<genexpr>", "<lambda>"):
+            with self.subTest(name):
+                frames, _ = self.parse(TRACEBACK.replace("latest_order", name))
+                self.assertEqual(frames[-1][2], name)
+
+    def test_the_last_of_chained_exceptions(self):
+        self.assertEqual(self.parse(ScrubTracebackTest.CHAINED), self.parse(TRACEBACK))
+
+    def test_the_text_is_kept_whole(self):
+        marks = "           ^^^^^^^^^^^\n  [Previous line repeated 9 more times]\n"
+        text = TRACEBACK.replace("order.title\n", "order.title\n" + marks)
+        for text in (TRACEBACK, text, TRACEBACK.replace("    return order.title\n", marks)):
+            frames, ending = parse_traceback(text)
+            self.assertEqual(len(frames), 2)
+            header = text.partition("\n")[0] + "\n"
+            self.assertEqual(header + "".join(frame.text for frame in frames) + ending, text)
+
+    def test_a_repeated_frame_without_code(self):
+        repeated = "  [Previous line repeated 9 more times]\n"
+        frames, _ = self.parse(TRACEBACK.replace("    return order.title\n", repeated))
+        self.assertEqual(frames[-1][3], "")
+
+    def test_what_belongs_to_the_exception(self):
+        frames = TRACEBACK.rpartition("AttributeError")[0]
+        for ending in (
+            # A syntax error's own location is not a frame.
+            '  File "/srv/shop/urls.py", line 3\n    x = = 1\n        ^\nSyntaxError: invalid\n',
+            # Nor is a frame that a message quotes.
+            'RemoteError: x\n  File "/srv/shop/tasks.py", line 3, in run\n    y()\n',
+        ):
+            with self.subTest(ending):
+                self.assertEqual(self.parse(frames + ending), (self.parse(TRACEBACK)[0], ending))
+
+    def test_no_frames(self):
+        with self.assertRaises(ValueError):
+            parse_traceback("Traceback (most recent call last):\nValueError: x\n")
+
+
+class LibraryFileTest(unittest.TestCase):
+
+    def test_library_files(self):
+        for path in (
+            "/v/lib/python3.9/site-packages/django/forms/models.py",
+            "/usr/lib/python3/dist-packages/django/forms/models.py",
+            "/usr/lib/python3.9/logging/config.py",
+            r"C:\Python39\Lib\site-packages\django\forms\models.py",
+            r"C:\Users\user\AppData\Local\Programs\Python\Python39\lib\logging\config.py",
+        ):
+            with self.subTest(path):
+                self.assertTrue(is_library_file(path))
+                self.assertFalse(names_file(f'File "{path}", line 3', "shop/logging/config.py"))
+
+    def test_other_files(self):
+        for path in ("/srv/acme/shop/lib/views.py", r"C:\acme\python\lib\views.py", "<string>"):
+            with self.subTest(path):
+                self.assertFalse(is_library_file(path))
 
 
 class ScrubTracebackTest(unittest.TestCase):
