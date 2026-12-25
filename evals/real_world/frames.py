@@ -55,6 +55,19 @@ def check_lines(mapped, checkout):
     ]
 
 
+def innermost_frame(mapped):
+    """The last MappedFrame in the project, or None. The package's retrieval query
+    is the code around its line.
+    """
+    return next((one for one in reversed(mapped) if one.path), None)
+
+
+def innermost_check(mapped, checks):
+    """The LineCheck of the innermost_frame(), or None if it has none."""
+    innermost = innermost_frame(mapped)
+    return checks[-1] if innermost and innermost.frame.code else None
+
+
 def drifted_lines(checks):
     """The LineChecks where the checkout has something else."""
     return [check for check in checks if check.recorded != check.source]
@@ -67,13 +80,27 @@ def _source_line(path, number):
 
 
 def describe_frames(mapped, checks):
-    """Yield the lines to print about map_frames() and check_lines()."""
+    """Yield the lines to print about map_frames() and check_lines(). Drift of the
+    innermost_frame() is not among them: the audit has a finding for it.
+    """
     for frame, _, candidates in mapped:
         if candidates:
             yield f"AMBIGUOUS {frame.file}:{frame.line}: could be {', '.join(candidates)}"
+    innermost = innermost_frame(mapped)
+    if innermost is None:
+        yield "UNCHECKED no frame is in the project, so retrieval has only the exception to go by"
+    elif not innermost.frame.code:
+        yield (
+            f"UNCHECKED {innermost.path}:{innermost.frame.line}: the innermost project frame "
+            "has no line of code in the traceback"
+        )
     drifted = drifted_lines(checks)
-    for path, line, recorded, source in drifted:
-        yield f"DRIFT {path}:{line}: the traceback has {recorded!r}, the source {source!r}"
+    for check in drifted:
+        if check != innermost_check(mapped, checks):
+            yield (
+                f"DRIFT {check.path}:{check.line}: "
+                f"the traceback has {check.recorded!r}, the source {check.source!r}"
+            )
     in_project = sum(path is not None for _, path, _ in mapped)
     yield (
         f"{in_project} of {len(mapped)} frames are in the project; "

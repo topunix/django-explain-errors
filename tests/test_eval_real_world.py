@@ -804,7 +804,8 @@ class AuditTest(SourceRepositoryTestCase):
 +    if order:
 +        return order.customer.full_name
 """
-        self.assertEqual(self.audit(fix_diff=diff), [])
+        traceback = TRACEBACK.replace("order.title", "order.customer.full_name")
+        self.assertEqual(self.audit(fix_diff=diff, traceback=traceback), [])
 
     def test_a_diff_that_does_not_apply_fails(self):
         wrong_context = FIX_DIFF.replace("find_latest_order", "find_first_order")
@@ -990,10 +991,43 @@ class AuditTest(SourceRepositoryTestCase):
         self.assertEqual(code, 0)
         summary = "1 of 2 frames are in the project; 1 of 1 recorded lines match its source"
         self.assertEqual(output.splitlines()[-1], summary)
-        traceback = TRACEBACK.replace("line 3", "line 2")
+        outer = '  File "/home/user/acme/src/shop/views.py", line 1, in get\n    return x\n'
+        header, _, frames = TRACEBACK.partition("\n")
+        traceback = f"{header}\n{outer}{frames}"
         code, output = self.run_main(pre_fix_sha=self.sha, traceback=traceback)
         self.assertEqual(code, 0)
-        self.assertIn("DRIFT src/shop/views.py:2: the traceback has 'return order.title', ", output)
+        self.assertIn("DRIFT src/shop/views.py:1: the traceback has 'return x', ", output)
+        self.assertNotIn("INVALID", output)
+
+    def test_drift_of_the_innermost_project_frame_fails(self):
+        # Not the innermost frame of all, which is a library's.
+        library = '  File "/v/lib/python3.9/site-packages/django/x.py", line 1, in f\n    y\n'
+        frames, exception, message = TRACEBACK.partition("AttributeError")
+        traceback = frames.replace("line 3", "line 2") + library + exception + message
+        code, output = self.run_main(pre_fix_sha=self.sha, traceback=traceback)
+        self.assertEqual(code, 1)
+        self.assertRegex(
+            output,
+            r"INVALID src/shop/views\.py:2: .* has 'return order\.title', "
+            r"the source 'order = find_latest_order\(request\)'",
+        )
+        self.assertNotIn("DRIFT", output)
+
+    def test_an_innermost_line_that_cannot_be_checked_does_not_fail(self):
+        for traceback, line in (
+            (TRACEBACK.replace("/shop/views.py", "/shop/other.py"), "UNCHECKED no frame is in "),
+            (
+                # The line of an outer frame does not count, and has drifted.
+                TRACEBACK.replace("line 3", "line 1").replace("AttributeError", (
+                    '  File "/home/user/acme/src/shop/views.py", line 2, in title\nAttributeError'
+                )),
+                "UNCHECKED src/shop/views.py:2: ",
+            ),
+        ):
+            with self.subTest(line):
+                code, output = self.run_main(pre_fix_sha=self.sha, traceback=traceback)
+                self.assertEqual(code, 0)
+                self.assertIn("\n" + line, output)
 
     def test_run_as_a_script(self):
         result = subprocess.run(

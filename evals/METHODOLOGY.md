@@ -399,8 +399,13 @@ anywhere.
   the project has a section in `real_world/THIRD_PARTY.md`.
 - The issue is closed and has a traceback.
 - The fix is merged and touches at most two source files.
+- The line of code that the traceback quotes for the innermost project frame is
+  at that line number in the source at `pre_fix_sha` (see "Line drift" below). If
+  it is not, pin an earlier commit that matches the reporter's version, or drop
+  the fixture.
 
-The loader checks the license. The rest is for whoever adds the fixture.
+The loader checks the license, and the audit checks the quoted line. The rest is
+for whoever adds the fixture.
 
 **Preparing the traceback.** `scrub_traceback()` in `real_world/tracebacks.py`
 takes the issue's text and keeps the traceback, without log prefixes and with
@@ -458,10 +463,13 @@ than `pre_fix_sha`. Retrieval searches with the source around the last project
 frame's line number, as it is in the checkout. If the lines have moved, that is
 the wrong source, and RAG-on is measured on a query nobody would have sent. So for
 each mapped frame, the line of code in the traceback is compared with that line
-in the checkout. The audit prints each difference as `DRIFT`, and the results file
-records them. Drift never fails anything: look at the last project frame first,
-because its line is the one that matters, and pick another `pre_fix_sha` or
-another fixture if it has moved far.
+in the checkout. In the innermost project frame, whose line the query is built
+around, a difference is `INVALID` and fails the audit. In any other frame it is
+printed as `DRIFT` and fails nothing. The results file records the drift.
+
+If no frame is in the project, or the traceback has no line of code for the
+innermost one, there is nothing to compare. The audit then prints an `UNCHECKED`
+line, which fails nothing: judge for yourself whether the commit is right.
 
 **The index.** One per fixture, built by the package's `build_index()` from the
 `.py`, `.html` and `.txt` files under `source_paths`. Left out are the files in
@@ -525,7 +533,7 @@ it is the exception. It then scans every file under `source_paths` minus
 | `LEAK` | A line contains a line that the fix adds, or the fix commit's hash (seven characters or more). | non-zero |
 | `REALISTIC` | A line would be a `LEAK` only because of lines listed in `realistic_lines`. | no effect |
 | `HINT` | A line refers to the issue or the fix by number or URL. | no effect |
-| `INVALID` | `fix.diff` does not apply to the checkout, a fix location or source path is not in it, or a line in `realistic_lines` would make no source line a `LEAK`. | non-zero |
+| `INVALID` | `fix.diff` does not apply to the checkout, a fix location or source path is not in it, a line in `realistic_lines` would make no source line a `LEAK`, or the innermost project frame has drifted (see "Line drift" above). | non-zero |
 
 - Findings that differ only in where they are, if there are more than three,
   are printed once, with the count and the first three places. `--verbose`
@@ -538,7 +546,7 @@ it is the exception. It then scans every file under `source_paths` minus
 - A source line that the fix removes is never a `LEAK`. It is the bug itself,
   or code that the fix only moves or indents.
 - The fix commit's hash is always a `LEAK`.
-- Last come the `AMBIGUOUS` and `DRIFT` lines and a count of both kinds (see
+- Last come the `AMBIGUOUS`, `UNCHECKED` and `DRIFT` lines and a summary (see
   "How a replay works" and "Line drift" above). They have no effect on the exit
   code.
 

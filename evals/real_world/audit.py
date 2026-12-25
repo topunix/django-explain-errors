@@ -24,6 +24,7 @@ from evals.real_world.fetch import CHECKOUTS_DIR, FetchError, fetch_source, run_
 from evals.real_world.frames import (  # noqa: E402
     check_lines,
     describe_frames,
+    innermost_check,
     map_frames,
     project_files,
 )
@@ -56,6 +57,7 @@ def audit(fixture, checkout):
         *_check_diff(fixture, checkout),
         *_check_fix_locations(fixture, checkout),
         *_check_source_paths(fixture, checkout),
+        *_check_innermost_frame(fixture, checkout),
         *_scan(fixture, checkout),
     ]
 
@@ -91,6 +93,18 @@ def _check_source_paths(fixture, checkout):
     for path in fixture.source_paths:
         if not (checkout / path).is_dir():
             yield Finding("INVALID", "source_paths", f"no directory {path}")
+
+
+def _check_innermost_frame(fixture, checkout):
+    mapped = map_frames(fixture, checkout)
+    check = innermost_check(mapped, check_lines(mapped, checkout))
+    if check and check.recorded != check.source:
+        yield Finding(
+            "INVALID",
+            f"{check.path}:{check.line}",
+            "retrieval would search with the wrong code: the traceback's innermost project "
+            f"frame has {check.recorded!r}, the source {check.source!r}",
+        )
 
 
 def _defines(path, name):

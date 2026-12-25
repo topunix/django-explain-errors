@@ -132,12 +132,13 @@ class MapFramesTest(ReplayTestCase):
         checkout = self.fetch()
         mapped = map_frames(self.fixture(TRACEBACK.replace("acme/src/", "")), checkout)
         self.assertIsNone(mapped[-1].path)
-        first, last = describe_frames(mapped, check_lines(mapped, checkout))
+        first, second, last = describe_frames(mapped, check_lines(mapped, checkout))
         self.assertEqual(
             first,
             "AMBIGUOUS /home/user/shop/views.py:3: "
             "could be src/shop/old/shop/views.py, src/shop/views.py",
         )
+        self.assertTrue(second.startswith("UNCHECKED no frame is in the project"))
         self.assertTrue(last.startswith("0 of 2 frames are in the project"))
 
     def test_line_drift(self):
