@@ -16,7 +16,9 @@ from django.test import (
 
 from explain_errors.middleware import ExplainErrorsMiddleware
 from explain_errors.rag.indexer import (
+    EMBED_BATCH_CHARS,
     MAX_CHUNK_CHARS,
+    _embed_texts,
     _sanitize_chunk,
     build_index,
     chunk_by_lines,
@@ -225,6 +227,49 @@ class IndexerChunkCapTest(SimpleTestCase):
             for number, line in enumerate(text.split("\n"), start):
                 if "field_" in line:
                     self.assertEqual(line, lines[number - 1])
+
+
+class EmbedTextsBatchingTest(SimpleTestCase):
+
+    def _embed(self, texts):
+        """Embed each text as [its leading number]; return the vectors and
+        the list of texts in each request."""
+        client = MagicMock()
+        client.embeddings.create.side_effect = lambda model, input: MagicMock(
+            data=[MagicMock(embedding=[int(text.split()[0])]) for text in input]
+        )
+        vectors = _embed_texts(client, "test-model", texts)
+        calls = client.embeddings.create.call_args_list
+        return vectors, [call.kwargs["input"] for call in calls]
+
+    def test_large_texts_are_sent_in_several_requests_in_order(self):
+        texts = [f"{i} ".ljust(MAX_CHUNK_CHARS, "x") for i in range(100)]
+
+        vectors, requests = self._embed(texts)
+
+        self.assertEqual([len(request) for request in requests], [31, 31, 31, 7])
+        for request in requests:
+            self.assertLessEqual(sum(map(len, request)), EMBED_BATCH_CHARS)
+        self.assertEqual([text for request in requests for text in request], texts)
+        self.assertEqual(vectors, [[i] for i in range(100)])
+
+    def test_request_is_filled_up_to_exactly_the_budget(self):
+        half = EMBED_BATCH_CHARS // 2
+        texts = [f"{i} ".ljust(half, "x") for i in range(3)]
+
+        vectors, requests = self._embed(texts)
+
+        self.assertEqual([len(request) for request in requests], [2, 1])
+        self.assertEqual(vectors, [[0], [1], [2]])
+
+    def test_small_texts_still_go_100_per_request(self):
+        vectors, requests = self._embed([str(i) for i in range(250)])
+
+        self.assertEqual([len(request) for request in requests], [100, 100, 50])
+        self.assertEqual(vectors, [[i] for i in range(250)])
+
+    def test_no_texts_send_no_request(self):
+        self.assertEqual(self._embed([]), ([], []))
 
 
 class IndexerDiscoveryTest(SimpleTestCase):

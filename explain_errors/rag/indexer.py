@@ -39,7 +39,10 @@ WINDOW_OVERLAP = 20
 # than EXPLAIN_ERRORS_RAG_MAX_PROMPT_CHARS (default 6000) of retrieved code.
 MAX_CHUNK_CHARS = 8000
 
+# The API also rejects a request above 300,000 tokens in total, so a request
+# is limited by its characters as well as by its number of texts.
 EMBED_BATCH_SIZE = 100
+EMBED_BATCH_CHARS = 250_000
 
 
 class EmbeddingCountMismatchError(Exception):
@@ -195,10 +198,25 @@ def _sanitize_chunk(start_line, end_line, text):
     ]
 
 
+def _embed_batches(texts):
+    """Yield consecutive lists of texts, each within EMBED_BATCH_SIZE texts
+    and EMBED_BATCH_CHARS characters."""
+    batch, chars = [], 0
+    for text in texts:
+        if batch and (
+            len(batch) == EMBED_BATCH_SIZE or chars + len(text) > EMBED_BATCH_CHARS
+        ):
+            yield batch
+            batch, chars = [], 0
+        batch.append(text)
+        chars += len(text)
+    if batch:
+        yield batch
+
+
 def _embed_texts(client, model, texts):
     embeddings = []
-    for i in range(0, len(texts), EMBED_BATCH_SIZE):
-        batch = texts[i:i + EMBED_BATCH_SIZE]
+    for batch in _embed_batches(texts):
         response = create_embeddings(client, model, batch)
         embeddings.extend(item.embedding for item in response.data)
     return embeddings
