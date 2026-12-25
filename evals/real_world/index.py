@@ -83,16 +83,7 @@ def get_index(fixture, checkout, allow_cost=False):
         return info
 
     print(f"{fixture.name}: indexing {size}, estimated cost ${cost:.4f}")
-    too_long = _chunks_above(MAX_CHUNK_TOKENS, chunks)
-    if too_long:
-        places = "".join(
-            f"\n  {Path(file).relative_to(checkout).as_posix()}:{start}: about {math.ceil(tokens)} tokens"
-            for file, start, tokens in too_long
-        )
-        raise IndexBuildError(
-            f"{fixture.name}: too long to embed, above {MAX_CHUNK_TOKENS} tokens. "
-            f"Add an index_exclude entry for each of these files:{places}"
-        )
+    _refuse_long_chunks(fixture, checkout, chunks)
     if cost > MAX_INDEX_COST and not allow_cost:
         raise IndexBuildError(
             f"{fixture.name}: the index is estimated to cost more than ${MAX_INDEX_COST:.2f}"
@@ -116,6 +107,19 @@ def _chunks(files):
         for start, end, text in chunk_file(path)
         if text.strip()
     ]
+
+
+def _refuse_long_chunks(fixture, checkout, chunks):
+    places = [
+        f"\n  {Path(path).relative_to(checkout).as_posix()}:{start}: "
+        f"about {math.ceil(tokens)} tokens"
+        for path, start, tokens in _chunks_above(MAX_CHUNK_TOKENS, chunks)
+    ]
+    if places:
+        raise IndexBuildError(
+            f"{fixture.name}: too long to embed, above {MAX_CHUNK_TOKENS} tokens. "
+            f"Add an index_exclude entry for each of these files:{''.join(places)}"
+        )
 
 
 def _estimated_tokens(text):

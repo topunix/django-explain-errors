@@ -95,8 +95,9 @@ def describe_frames(mapped, checks):
             "has no line of code in the traceback"
         )
     drifted = drifted_lines(checks)
+    reported_by_audit = innermost_check(mapped, checks)
     for check in drifted:
-        if check != innermost_check(mapped, checks):
+        if check != reported_by_audit:
             yield (
                 f"DRIFT {check.path}:{check.line}: "
                 f"the traceback has {check.recorded!r}, the source {check.source!r}"
