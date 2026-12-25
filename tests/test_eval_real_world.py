@@ -23,7 +23,7 @@ from evals.real_world.loader import (
     RealWorldFixture,
     load_fixtures,
 )
-from evals.real_world.tracebacks import names_file
+from evals.real_world.tracebacks import names_file, scrub_traceback
 
 TRACEBACK = """\
 Traceback (most recent call last):
@@ -253,6 +253,122 @@ class NamesFileTest(unittest.TestCase):
         ):
             with self.subTest(text):
                 self.assertFalse(names_file(text, path))
+
+
+class ScrubTracebackTest(unittest.TestCase):
+
+    CHAINED = """\
+Traceback (most recent call last):
+  File "/srv/shop/cart.py", line 1, in get
+    return items[key]
+KeyError: 'a'
+
+During handling of the above exception, another exception occurred:
+
+""" + TRACEBACK
+
+    def test_a_plain_traceback_is_unchanged(self):
+        self.assertEqual(scrub_traceback(TRACEBACK), TRACEBACK)
+
+    def test_log_prefixes(self):
+        # With a chained exception, for its blank lines.
+        for prefix in (
+            "Jan 12 10:11:{:02} web gunicorn[123]: ",
+            "Jan  2 10:11:{:02} web python3: ",
+            "2026-01-02T10:11:{:02}+0000 web gunicorn[123]: ",
+            "2026-01-02T10:11:{:02}.123456+00:00 app[web.1]: ",
+            "2026-01-02T10:11:{:02}.123456789Z ",
+            "2026-01-02T10:11:{:02}.123456789Z stderr F ",
+            "web_1  | ",
+            "shop-web-1  | 2026-01-02T10:11:{:02}.123456789Z ",
+            "[pod/web-0/app] ",
+        ):
+            lines = [prefix.format(n) + line for n, line in enumerate(self.CHAINED.split("\n"))]
+            with self.subTest(prefix):
+                self.assertEqual(scrub_traceback("\n".join(lines)), self.CHAINED)
+                # Trailing spaces are easily lost on the way.
+                stripped = "\n".join(line.rstrip() for line in lines)
+                self.assertEqual(scrub_traceback(stripped), self.CHAINED)
+
+    def test_a_message_that_looks_like_a_prefix_is_kept(self):
+        traceback = TRACEBACK.rstrip() + ": x\nweb | 1 row\n2026-01-02 10:11:12 app: late\n"
+        self.assertEqual(scrub_traceback(traceback), traceback)
+
+    def test_home_directories(self):
+        for path, scrubbed in (
+            ("/home/jdoe/acme/shop/views.py", "/home/user/acme/shop/views.py"),
+            ("/home/jane.doe-1/acme/shop/views.py", "/home/user/acme/shop/views.py"),
+            ("/Users/jdoe/acme/shop/views.py", "/Users/user/acme/shop/views.py"),
+            (r"C:\Users\jdoe\acme\shop\views.py", r"C:\Users\user\acme\shop\views.py"),
+            (r"c:\users\Jane Doe\acme\shop\views.py", r"c:\users\user\acme\shop\views.py"),
+            ("C:/Users/jdoe/acme/shop/views.py", "C:/Users/user/acme/shop/views.py"),
+            ("/mnt/c/Users/Jane Doe/acme/views.py", "/mnt/c/Users/user/acme/views.py"),
+        ):
+            with self.subTest(path):
+                before = TRACEBACK.replace("/home/user/acme/src/shop/views.py", path)
+                after = TRACEBACK.replace("/home/user/acme/src/shop/views.py", scrubbed)
+                self.assertNotEqual(before, TRACEBACK)
+                self.assertEqual(scrub_traceback(before), after)
+
+    def test_a_path_in_an_exception_message(self):
+        before = r"FileNotFoundError: 'C:\\Users\\jdoe\\a.txt', '/home/jdoe/a.txt'"
+        after = r"FileNotFoundError: 'C:\\Users\\user\\a.txt', '/home/user/a.txt'"
+        header = TRACEBACK.rpartition("AttributeError")[0]
+        self.assertEqual(scrub_traceback(header + before), header + after + "\n")
+
+    def test_project_and_library_paths_are_unchanged(self):
+        for path in (
+            "/usr/lib/python3.12/site-packages/django/core/handlers/base.py",
+            "/srv/acme/shop/views.py",
+            # Projects with an app called "home" or "Users".
+            "/srv/acme/home/templates/home/page.html",
+            "/srv/acme/Users/views/list.py",
+            r"D:\work\Users\views\list.py",
+            "home/templates/home/page.html",
+        ):
+            with self.subTest(path):
+                traceback = TRACEBACK.replace("/home/user/acme/src/shop/views.py", path)
+                self.assertIn(path, traceback)
+                self.assertEqual(scrub_traceback(traceback), traceback)
+
+    def test_surrounding_issue_text(self):
+        indented = "".join("    " + line for line in TRACEBACK.splitlines(True))
+        for issue in (
+            f"It fails:\n\n```python\n{TRACEBACK}```\nThe fix is obvious.\n",
+            f"It fails:\n\n{TRACEBACK}\nThe fix is obvious.\n",
+            f"It fails:\n\n{indented}\nThe fix is obvious.\n",
+            f"ERROR Internal Server Error: /orders/\nERROR {TRACEBACK}\n{TRACEBACK}",
+        ):
+            for text in (issue, issue.replace("\n", "\r\n")):
+                with self.subTest(text[:30]):
+                    self.assertEqual(scrub_traceback(text), TRACEBACK)
+
+    def test_chained_exceptions_and_long_messages_are_kept(self):
+        traceback = self.CHAINED.rstrip() + "\nLINE 1: SELECT x\n               ^\n"
+        self.assertEqual(scrub_traceback(f"Look:\n{traceback}\nThanks!"), traceback)
+
+    def test_the_debug_pages_copy_and_paste_view(self):
+        traceback = """\
+Traceback (most recent call last):
+  File "/srv/shop/cart.py", line 1, in get
+    return items[key]
+
+The above exception ('a') was the direct cause of the following exception:
+  File "/srv/shop/views.py", line 3, in latest_order
+    return order.title
+
+  File "/srv/shop/views.py", line 9, in title
+    raise ValueError(self)
+
+Exception Type: ValueError at /orders/
+Exception Value: a
+"""
+        page = f"Environment:\n\nRequest Method: GET\n\n{traceback}\n\nAny ideas?\n"
+        self.assertEqual(scrub_traceback(page), traceback)
+
+    def test_text_without_a_traceback(self):
+        with self.assertRaises(ValueError):
+            scrub_traceback("It says Traceback (most recent call last) and then nothing.")
 
 
 VIEWS = """\
