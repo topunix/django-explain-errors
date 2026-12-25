@@ -10,9 +10,9 @@ with open('README.md', encoding='utf-8') as f:
 
 setup(
     name='django-explain-errors',
-    version='0.13.0',
+    version='0.13.1',
     packages=find_packages(exclude=['tests', 'tests.*', 'evals', 'evals.*']),
-    description='Django middleware that explains unhandled exceptions in DEBUG using an LLM, optionally grounded in your own project source via a local vector index. Works with OpenAI, Claude, or any OpenAI-compatible endpoint including local models.',
+    description='Django middleware that explains unhandled exceptions in DEBUG using an LLM, optionally grounded in your own project source via a local vector index. Works with OpenAI, Claude, Gemini, or any OpenAI-compatible endpoint including local models.',
     long_description_content_type='text/markdown',
     long_description=long_description,
     python_requires='>=3.9',
@@ -32,7 +32,7 @@ setup(
     },
     url='https://github.com/topunix/django-explain-errors',
     author='topunix',
-    author_email='topunixguy@gmail.com',
+    author_email='833824+topunix@users.noreply.github.com',
     license='MIT',
     classifiers=[
         'Development Status :: 4 - Beta',
