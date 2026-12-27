@@ -363,10 +363,10 @@ be credited with what they verify beyond that.
 
 The fixtures in `fixtures.py` are bugs written for the harness. Those in
 `real_world/` are drawn from public projects: a traceback someone posted in an
-issue, and the change that fixed it. There are none yet. `real_world/run.py`
-replays them and has the judge compare the explanations. Results on them are
-provisional, and are reported apart from the synthetic set (see "Judging a
-replay" below).
+issue, and the change that fixed it. `real_world/run.py` replays them and has
+the judge compare the explanations. Results on them are provisional, and are
+reported apart from the synthetic set (see "Judging a replay" below, and
+"Real-world set (provisional)" in README.md).
 
 **The format.** One directory per fixture, `real_world/fixtures/<name>/`, with
 three files: `fixture.json`, `traceback.txt` and `fix.diff`. The fields of
@@ -612,8 +612,9 @@ remedies:
 1. **Accept the line as realistic**, by adding it to `realistic_lines`. This is
    for ordinary code that the project has for its own reasons and that the fix
    happens to repeat, such as an import that other modules use or a guard that
-   sibling views have. `docs/roadmap.md` keeps such code, because it is
-   legitimate grounding. Review every place first (`--verbose`): the entry
+   sibling views have. Such code stays in the index: a real project would have
+   it, so retrieving it is legitimate grounding and not a leak. Review every
+   place first (`--verbose`): the entry
    accepts the line wherever it appears. Do not accept a line that states this
    bug's fix, such as a commented-out correct line or a comment describing the
    bug.

@@ -25,7 +25,7 @@ Sequencing below follows from that.
 
 ## Sequenced queue
 
-Sequencing: real-world-fixtures comes first, then retrieval-arms-eval, then
+Sequencing: retrieval-arms-eval comes first, then
 judge-calibration-set. Results scored by the judge before that judge configuration passes
 calibration are provisional: report them as provisional in `evals/README.md`, and apply no
 decision rule and restate no headline result from them. If calibration fails, fix the judge
@@ -33,45 +33,7 @@ prompt, re-calibrate, and re-run them. Then pinned-frame-retrieval as the produc
 the arms eval, then small user-facing items, then docs links. Each run changes one variable
 relative to the previous baseline.
 
-1. **real-world-fixtures** (harness work, not started): add fixtures drawn from real
-   projects, so results do not rest only on synthetic cases written for the harness.
-   Source: public Django repos with a permissive license where a GitHub issue contains a
-   traceback and a linked commit fixes it.
-   Each fixture records:
-   - the repo URL and its license;
-   - the pre-fix commit SHA (the parent of the fixing commit);
-   - the traceback from the issue;
-   - the fix diff, stored as ground truth. The fix-validity pipeline
-     (`evals/fix_validity.py`) reuses it.
-   Once these fixtures exist, run the fix-validity pipeline on them.
-   Source handling, decided: fetch the source at the pinned SHA at harness time instead of
-   vendoring whole repos. The repo carries only fixture metadata, the traceback, and the fix
-   diff. Fetching needs network at harness time only; the unit test suite stays offline per
-   `CLAUDE.md`. Checkouts go in a gitignored cache directory.
-   Leakage: the fix commit and the issue text must never be indexed. Apply the
-   fixture-leakage audit rules (from the 2026-10-14 fixture leakage audit) to the pinned
-   source before a fixture is accepted:
-   - LEAK: indexed text that states the fix or names the bug (for example a commented-out
-     correct line, or a comment describing the bug). Remove.
-   - HINT: text that points toward the cause without stating it (for example seed comments
-     or harness meta-text describing the fixture). Remove.
-   - REALISTIC: code that would exist in a real project even though it helps retrieval (for
-     example sibling `get_object_or_404` usage elsewhere in the app). Keep; this is
-     legitimate grounding.
-   For real-world fixtures, pinned pre-fix source is REALISTIC by default; still audit it
-   for comments that reference the issue.
-   Keep the fix diff and issue text outside the checked-out tree, so the index build cannot
-   reach them.
-   Layout: a directory of its own (for example `evals/real_world/`), separate from the
-   synthetic fixtures. Report results for both sets separately in `evals/README.md`. Never
-   merge them into one headline number.
-   Size: 10 to 15 fixtures to start. They are also usable as extra cases for
-   retrieval-arms-eval.
-   Include fixtures where the retrieved chunks do not intersect the judge's source: the
-   2026-12-21 run had only 4 of 45 no-overlap comparisons, from two fixtures.
-   Verify: `evals/README.md` on `main` reports a run on the real-world set.
-
-2. **retrieval-arms-eval** (harness work): compare retrieval combinations before building
+1. **retrieval-arms-eval** (harness work): compare retrieval combinations before building
    any of them. Arms:
    - (a) RAG as shipped, the baseline.
    - (b) ast only: pinned frame, no index.
@@ -92,7 +54,7 @@ relative to the previous baseline.
    - a stale-index case where source is edited after `build_index()`;
    - fixtures where the retrieved chunks do not intersect the judge's source: the
      2026-12-21 run had only 4 of 45 no-overlap comparisons, from two fixtures.
-   Cases from real-world-fixtures are included when available.
+   The real-world set in `evals/real_world/` is available for it.
    Give the judge the retrieved context for every arm, or correct source-derived details
    score as fabrication (ties to the existing judge limitation in `evals/README.md`; see
    PR #112 and the "Judge sources" section of `evals/README.md`).
@@ -117,7 +79,7 @@ relative to the previous baseline.
    above.
    Verify: `evals/README.md` records a harness run comparing these arms.
 
-3. **judge-calibration-set** (harness work): measure how often the judge agrees with a
+2. **judge-calibration-set** (harness work): measure how often the judge agrees with a
    human, instead of assuming it.
    `evals/spotcheck.py` covers one failure direction only: claims marked "contradicted"
    that still name real source identifiers, on a filtered sample. It never checks claims
@@ -139,9 +101,21 @@ relative to the previous baseline.
    the agreement rates in `evals/README.md` next to the results they qualify.
    Verify: `evals/README.md` on `main` reports a judge-human agreement rate.
 
+3. **real-world-fix-validity** (harness work, not started): decide whether and how to check
+   proposed fixes on the real-world set in `evals/real_world/`.
+   It is not a rerun of the synthetic pipeline: that pipeline applies a patch and runs a
+   per-fixture oracle. These projects have no oracle, and fetched source is never
+   installed, imported or run.
+   Candidate method: compare where a proposed patch lands with the real fix's location,
+   using each fixture's `fix.diff` and `expected_fix_locations`.
+   Verify: `evals/METHODOLOGY.md` records the decision, and if a method is adopted,
+   `evals/README.md` reports a run.
+
 4. **pinned-frame-retrieval**: the eval harness showed RAG-on can anchor on an adjacent
    retrieved chunk instead of the one that matters. missing_post_key redirected the fix
    to a retrieved template instead of the view.
+   Evidence: on the real-world set the fix's file was among the retrieved candidates in 24
+   of 42 RAG-on calls and among the returned chunks in 9.
    Root cause (code read, Oct 2026): retrieval is vector similarity only. The innermost
    project frame's file and line shape the query text but are never matched against the
    stored `file_path`, `start_line` and `end_line`, so the chunk containing the failing
@@ -341,7 +315,8 @@ relative to the previous baseline.
   two-frame one.
 - **Issue template asking users to paste tracebacks that got bad explanations.** A
   traceback without the project source cannot be retrieved against, and it has no ground
-  truth for the judge. real-world-fixtures gets real-world cases without either problem.
+  truth for the judge. The real-world set in `evals/real_world/` has real-world cases without
+  either problem.
 
 ## Loose ends (not tasks)
 Fold each into whichever branch already touches the relevant file.
