@@ -157,6 +157,12 @@ class JudgeEmptyReplyError(Exception):
     """
 
 
+class InFlightBudgetError(Exception):
+    """Raised when a request was still refused for the in-flight budget after
+    IN_FLIGHT_MAX_RETRIES retries.
+    """
+
+
 def get_judge_client():
     import os
 
@@ -195,6 +201,16 @@ MAX_ATTEMPTS = 5
 BACKOFF_BASE_SECONDS = 1.0
 BACKOFF_MAX_SECONDS = 30.0
 
+# OpenRouter refuses a request with HTTP 402 and this limit_source while the
+# credit reserved by the requests already in flight leaves no room for it. That
+# is waiting in a queue, not a fault, so these retries have a cap of their own
+# and do not count toward MAX_ATTEMPTS. Every other 402 is final.
+# https://openrouter.ai/docs/api/reference/limits
+IN_FLIGHT_LIMIT_SOURCE = "openrouter_in_flight_budget"
+IN_FLIGHT_MAX_RETRIES = 20
+RETRY_AFTER_MIN_SECONDS = 1.0
+RETRY_AFTER_MAX_SECONDS = 60.0
+
 # Output-token cap for each judge call. Without it the provider reserves
 # credit for the model's full output allowance (128k tokens) on every
 # in-flight request, and at the default judge concurrency that reservation
@@ -230,6 +246,38 @@ def _is_retryable(exc):
     )
 
 
+def _is_in_flight_budget(exc):
+    """Whether `exc` is the 402 that passes once other requests finish."""
+    if getattr(exc, "status_code", None) != 402:
+        return False
+    # The openai SDK sets `body` to the payload's "error" object, or to the
+    # whole payload (raw text if it is not JSON) when it finds none.
+    error = getattr(exc, "body", None)
+    if isinstance(error, dict):
+        error = error.get("error", error)
+    metadata = error.get("metadata") if isinstance(error, dict) else None
+    return isinstance(metadata, dict) and metadata.get("limit_source") == IN_FLIGHT_LIMIT_SOURCE
+
+
+def _backoff_seconds(earlier_retries):
+    """Exponential backoff with full jitter."""
+    ceiling = min(BACKOFF_MAX_SECONDS, BACKOFF_BASE_SECONDS * 2**earlier_retries)
+    return _jitter_rng.uniform(0, ceiling)
+
+
+def _in_flight_wait_seconds(exc, earlier_retries):
+    """As long as the response's Retry-After header asks, within limits and with
+    up to a second of jitter, or the usual backoff if it has no usable one.
+    """
+    headers = getattr(getattr(exc, "response", None), "headers", {})
+    try:
+        asked = float(headers.get("Retry-After", ""))
+    except ValueError:
+        return _backoff_seconds(earlier_retries)
+    wait = min(RETRY_AFTER_MAX_SECONDS, max(RETRY_AFTER_MIN_SECONDS, asked))
+    return wait + _jitter_rng.uniform(0, 1)
+
+
 def _add_usage(tokens, usage):
     """Add one response's usage to the running totals. A total stays None
     until some attempt reports it.
@@ -260,26 +308,42 @@ def _require_content(response, attempts, caller, output_cap):
 
 def create_with_retry(create, max_attempts, sleep, tokens, caller, output_cap):
     """Call `create`, which makes one chat completion request, until its reply
-    has content. Returns (content, retries). On exhaustion, raises the last
-    error with `.retries` set to the retries spent. Usage from every response,
-    empty ones included, is added to `tokens`.
+    has content. Returns (content, retries, in_flight_retries), where `retries`
+    is the total and `in_flight_retries` those of them that waited for the
+    in-flight budget. Only the others count toward `max_attempts`. On
+    exhaustion, raises the last error, or InFlightBudgetError, with `.retries`
+    and `.in_flight_retries` set. Usage from every response, empty ones
+    included, is added to `tokens`.
 
     Shared with evals/fix_validity.py. `caller` and `output_cap` are for error
     messages: who was called, and the cap it was given.
     """
-    retries = 0
+    fault_retries = in_flight_retries = 0
     while True:
         try:
             response = create()
             _add_usage(tokens, getattr(response, "usage", None))
-            return _require_content(response, retries + 1, caller, output_cap), retries
+            content = _require_content(response, fault_retries + 1, caller, output_cap)
+            return content, fault_retries + in_flight_retries, in_flight_retries
         except Exception as exc:
-            if not _is_retryable(exc) or retries + 1 >= max_attempts:
-                exc.retries = retries
-                raise
-            ceiling = min(BACKOFF_MAX_SECONDS, BACKOFF_BASE_SECONDS * 2**retries)
-            sleep(_jitter_rng.uniform(0, ceiling))
-            retries += 1
+            if _is_in_flight_budget(exc):
+                if in_flight_retries < IN_FLIGHT_MAX_RETRIES:
+                    sleep(_in_flight_wait_seconds(exc, in_flight_retries))
+                    in_flight_retries += 1
+                    continue
+                final = InFlightBudgetError(
+                    f"{caller} was still over the provider's in-flight budget "
+                    f"after {in_flight_retries} retries: {exc}"
+                )
+            elif _is_retryable(exc) and fault_retries + 1 < max_attempts:
+                sleep(_backoff_seconds(fault_retries))
+                fault_retries += 1
+                continue
+            else:
+                final = exc
+            final.retries = fault_retries + in_flight_retries
+            final.in_flight_retries = in_flight_retries
+            raise final
 
 
 def format_source_section(sources):
@@ -414,9 +478,12 @@ def compare(
     caller (evals/run.py draws every position up front, in order, so that
     concurrent judging can't change them); otherwise it is drawn from `rng`.
     Transient API errors and empty replies are retried up to `max_attempts`
-    calls in total, except an empty reply that hit the output cap; the retries
-    spent land in the result's `retries`, and the tokens of every attempt that
-    reported usage are summed, success or failure.
+    calls in total, except an empty reply that hit the output cap. Refusals for
+    the in-flight budget are retried apart from those, up to
+    IN_FLIGHT_MAX_RETRIES times. All retries spent land in the result's
+    `retries`, those for the in-flight budget also in `in_flight_retries`, and
+    the tokens of every attempt that reported usage are summed, success or
+    failure.
 
     `source_text` (see format_source_section) is the same for both sides of
     this comparison -- it exists so the judge can verify a specific claim
@@ -442,9 +509,9 @@ def compare(
     # tokens actually spent on the judge failure record below -- the judge
     # model was paid for either way.
     tokens = {"prompt_tokens": None, "completion_tokens": None}
-    retries = 0
+    retries = in_flight_retries = 0
     try:
-        raw_text, retries = create_with_retry(
+        raw_text, retries, in_flight_retries = create_with_retry(
             lambda: client.chat.completions.create(
                 model=model,
                 messages=[{"role": "user", "content": prompt}],
@@ -471,6 +538,7 @@ def compare(
                 )
     except Exception as exc:
         retries = getattr(exc, "retries", retries)
+        in_flight_retries = getattr(exc, "in_flight_retries", in_flight_retries)
         return {
             "fixture": fixture.name,
             "group": fixture.group,
@@ -484,6 +552,7 @@ def compare(
             "reasoning": None,
             **tokens,
             "retries": retries,
+            "in_flight_retries": in_flight_retries,
         }
 
     winner = parsed["winner"]
@@ -500,4 +569,5 @@ def compare(
         "reasoning": parsed["reasoning"],
         **tokens,
         "retries": retries,
+        "in_flight_retries": in_flight_retries,
     }

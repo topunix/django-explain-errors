@@ -5,10 +5,11 @@ real API calls.
 """
 import json
 import unittest
-from unittest.mock import MagicMock, call
+from unittest.mock import MagicMock, call, patch
 
 from evals.fixtures import Fixture
 from evals.judge import (
+    IN_FLIGHT_MAX_RETRIES,
     SIDE_RESULT_KEYS,
     JudgeParseError,
     _explanation_states_specific_details,
@@ -393,7 +394,7 @@ class CompareClaimsGuardTest(unittest.TestCase):
         self.assertFalse(result["judge_failure"])
 
 
-def _openai_error(cls, status=None):
+def _openai_error(cls, status=None, body=None, headers=None):
     """An instance of the openai exception class without constructing its
     httpx request/response (which httpx package openai imports varies by
     openai version).
@@ -402,6 +403,8 @@ def _openai_error(cls, status=None):
     exc.args = ("boom",)
     if status is not None:
         exc.status_code = status
+    exc.body = body
+    exc.response = MagicMock(headers=headers or {})
     return exc
 
 
@@ -562,6 +565,192 @@ class CompareRetryTest(unittest.TestCase):
         result = compare(client, "m", "tb", fixture, "src", "off", "on", rng=_FixedRng(0.1))
 
         self.assertEqual(result["retries"], 0)
+        self.assertEqual(result["in_flight_retries"], 0)
+
+
+def _payment_required(limit_source="openrouter_in_flight_budget", retry_after=None):
+    """The 402 as the openai SDK raises it: `body` is the payload's error object."""
+    import openai
+
+    return _openai_error(
+        openai.APIStatusError,
+        402,
+        body={"code": 402, "message": "boom", "metadata": {"limit_source": limit_source}},
+        headers={} if retry_after is None else {"Retry-After": retry_after},
+    )
+
+
+class _MaxJitter:
+    """Stands in for the jitter rng: always the most it could be asked for."""
+
+    def uniform(self, low, high):
+        return high
+
+
+class CompareInFlightBudgetTest(unittest.TestCase):
+    """HTTP 402 because of the requests already in flight, and any other 402."""
+
+    def setUp(self):
+        self.sleeps = []
+        patcher = patch("evals.judge._jitter_rng", _MaxJitter())
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def _compare(self, *outcomes, **kwargs):
+        self.client = _scripted_client(*outcomes)
+        kwargs.setdefault("rag_on_is_a", True)
+        return compare(
+            self.client, "m", "tb", _make_fixture(), "src", "off", "on",
+            sleep=self.sleeps.append, **kwargs,
+        )
+
+    def test_retried_after_the_wait_the_header_asks_for(self):
+        result = self._compare(_payment_required(retry_after="7"), _reply(VALID_RESPONSE))
+
+        self.assertFalse(result["judge_failure"])
+        self.assertEqual(self.sleeps, [7 + 1])
+        self.assertEqual((result["retries"], result["in_flight_retries"]), (1, 1))
+
+    def test_the_wait_is_clamped(self):
+        self._compare(
+            *(_payment_required(retry_after=value) for value in ("0", "-5", "60", "3600")),
+            _reply(VALID_RESPONSE),
+        )
+
+        self.assertEqual(self.sleeps, [1 + 1, 1 + 1, 60 + 1, 60 + 1])
+
+    def test_a_missing_or_unusable_header_falls_back_to_the_backoff(self):
+        date = "Wed, 21 Oct 2026 07:28:00 GMT"
+        self._compare(
+            *(_payment_required(retry_after=value) for value in (None, date, "", None, None, None)),
+            _reply(VALID_RESPONSE),
+        )
+
+        self.assertEqual(self.sleeps, [1, 2, 4, 8, 16, 30])
+
+    def test_the_whole_payload_as_the_body(self):
+        error = _payment_required(retry_after="7")
+        error.body = {"error": error.body}
+
+        result = self._compare(error, _reply(VALID_RESPONSE))
+
+        self.assertFalse(result["judge_failure"])
+        self.assertEqual(result["in_flight_retries"], 1)
+
+    def test_the_error_the_sdk_makes(self):
+        """The real client, so that a change to where it puts the body shows."""
+        import openai
+
+        try:
+            import httpx2 as httpx
+        except ImportError:
+            import httpx
+
+        payload = {
+            "error": {
+                "code": 402,
+                "message": "in flight",
+                "metadata": {"limit_source": "openrouter_in_flight_budget"},
+            }
+        }
+        response = httpx.Response(
+            402, json=payload, headers={"retry-after": "3"},
+            request=httpx.Request("POST", "https://judge.invalid/chat/completions"),
+        )
+        error = openai.OpenAI(api_key="test-key")._make_status_error_from_response(response)
+
+        result = self._compare(error, _reply(VALID_RESPONSE))
+
+        self.assertFalse(result["judge_failure"])
+        self.assertEqual(self.sleeps, [3 + 1])
+
+    def test_any_other_402_is_final(self):
+        import openai
+
+        bodies = {
+            "no body": None,
+            "not JSON": "<html>Payment Required</html>",
+            "a list": ["openrouter_in_flight_budget"],
+            "no metadata": {"code": 402, "message": "boom"},
+            "null metadata": {"metadata": None},
+            "null error": {"error": None},
+            "no limit_source": {"metadata": {"reason": "in_flight_budget_exhausted"}},
+            "credits": {"metadata": {"limit_source": "openrouter_credits"}},
+            "key limit": {"error": {"metadata": {"limit_source": "openrouter_key_limit"}}},
+        }
+        for name, body in bodies.items():
+            with self.subTest(name):
+                error = _openai_error(
+                    openai.APIStatusError, 402, body=body, headers={"Retry-After": "1"}
+                )
+                result = self._compare(error, _reply(VALID_RESPONSE))
+
+                self.assertTrue(result["judge_failure"])
+                self.assertEqual(result["error"], "boom")
+                self.assertEqual((result["retries"], result["in_flight_retries"]), (0, 0))
+                self.assertEqual(self.sleeps, [])
+
+    def test_the_limit_source_means_nothing_on_another_status(self):
+        import openai
+
+        error = _payment_required()
+        denied = _openai_error(openai.PermissionDeniedError, 403, body=error.body)
+
+        self.assertTrue(self._compare(denied, _reply(VALID_RESPONSE))["judge_failure"])
+        self.assertEqual(self.sleeps, [])
+
+    def test_exhaustion_is_a_judge_failure_that_names_the_budget(self):
+        refusals = [_payment_required(retry_after="1")] * (IN_FLIGHT_MAX_RETRIES + 1)
+
+        result = self._compare(*refusals, _reply(VALID_RESPONSE))
+
+        self.assertTrue(result["judge_failure"])
+        self.assertIn("in-flight budget after 20 retries", result["error"])
+        self.assertIn("boom", result["error"])
+        self.assertEqual((result["retries"], result["in_flight_retries"]), (20, 20))
+        self.assertEqual(self.client.chat.completions.create.call_count, 21)
+        self.assertIs(result["rag_on_is_a"], True)
+
+    def test_they_do_not_use_up_the_attempts(self):
+        import openai
+
+        refusal, limited = _payment_required(retry_after="5"), _openai_error(openai.RateLimitError, 429)
+
+        result = self._compare(
+            *[refusal] * 4, limited, refusal, _reply(None), _reply(VALID_RESPONSE), max_attempts=3
+        )
+
+        self.assertFalse(result["judge_failure"])
+        self.assertEqual((result["retries"], result["in_flight_retries"]), (7, 5))
+        # The backoff of the two faults starts from its own beginning.
+        self.assertEqual(self.sleeps, [6, 6, 6, 6, 1, 6, 2])
+
+    def test_both_counts_survive_a_final_error(self):
+        import openai
+
+        limited = _openai_error(openai.RateLimitError, 429)
+
+        result = self._compare(_payment_required(), limited, limited, max_attempts=2)
+
+        self.assertTrue(result["judge_failure"])
+        self.assertEqual((result["retries"], result["in_flight_retries"]), (2, 1))
+
+    def test_both_counts_survive_a_malformed_reply(self):
+        result = self._compare(_payment_required(), _reply("not json"))
+
+        self.assertTrue(result["judge_failure"])
+        self.assertEqual((result["retries"], result["in_flight_retries"]), (1, 1))
+
+    def test_the_position_rng_is_untouched(self):
+        rng = MagicMock()
+        rng.random.return_value = 0.1
+
+        self._compare(
+            *[_payment_required(retry_after="1")] * 3, _reply(VALID_RESPONSE),
+            rng=rng, rag_on_is_a=None,
+        )
+
+        self.assertEqual(rng.method_calls, [call.random()])
 
 
 def _reply(content, prompt_tokens=7, completion_tokens=3, finish_reason="stop"):

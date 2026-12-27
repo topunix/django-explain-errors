@@ -38,6 +38,7 @@ from evals.run import (
     spans_intersect,
     tag_overlap,
     tally_generation,
+    tally_in_flight_retries,
     tally_judgments,
     tally_latency,
     tally_overlap_split,
@@ -892,6 +893,25 @@ class TallyRetriesTest(unittest.TestCase):
             tally_retries([{"retries": 2}, {"retries": 0}, {}, {"retries": None}, {"retries": 1}]),
             3,
         )
+
+    def test_in_flight_retries_are_summed_the_same_way(self):
+        self.assertEqual(
+            tally_in_flight_retries([{"retries": 9, "in_flight_retries": 4}, {"retries": 2}, {
+                "in_flight_retries": 1}]),
+            5,
+        )
+
+    def test_summary_mentions_in_flight_retries_only_if_there_were_any(self):
+        import contextlib
+        import io
+
+        for count, printed in ((0, False), (3, True)):
+            out = io.StringIO()
+            with self.subTest(count), contextlib.redirect_stdout(out):
+                print_summary([], [], [{**_judgment("A", "tie"), "in_flight_retries": count}], "g", "j")
+            text = out.getvalue()
+            self.assertEqual(f"In-flight budget retries: {count}" in text, printed)
+            self.assertEqual("lower --judge-concurrency" in text, printed)
 
 
 class FixtureSettingsModelTest(unittest.TestCase):

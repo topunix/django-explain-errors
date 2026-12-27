@@ -791,6 +791,7 @@ def judge_all(
                 "judgment_skipped": True,
                 "generation_failed_sides": failed_sides,
                 "retries": 0,
+                "in_flight_retries": 0,
             }
         judgment = compare(
             client,
@@ -935,6 +936,11 @@ def tally_retries(judgments):
     return sum(j.get("retries") or 0 for j in judgments)
 
 
+def tally_in_flight_retries(judgments):
+    """How many of those retries waited for the provider's in-flight budget."""
+    return sum(j.get("in_flight_retries") or 0 for j in judgments)
+
+
 def tally_latency(calls):
     result = {}
     for label, rag_enabled in (("rag_off", False), ("rag_on", True)):
@@ -1023,6 +1029,12 @@ def print_summary(
     print(f"Skipped pairs (generation failure, not judged): {skipped_pairs}")
     if judge_failures:
         print(f"judge failures: {judge_failures}")
+    in_flight_retries = tally_in_flight_retries(judgments)
+    if in_flight_retries:
+        print(
+            f"In-flight budget retries: {in_flight_retries} (judge requests that had to wait "
+            "for credit held by others; lower --judge-concurrency to avoid them)"
+        )
 
     # A judge that failed on more than a third of its calls didn't produce a
     # reliable sample -- printing win tallies from what's left reads as a

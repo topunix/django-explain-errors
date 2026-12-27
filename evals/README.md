@@ -138,7 +138,8 @@ Each run:
 5. Writes `evals/results/<timestamp>.json` (git-ignored) with every call,
    every judgment, the generator and judge model names, the git SHA, the
    seed, wall-clock seconds per phase (`timing`), and judge retries (per
-   judgment as `retries`, and `judge_retries_total`).
+   judgment as `retries`, of which `in_flight_retries` waited for the in-flight
+   budget, and `judge_retries_total`).
 6. Prints a summary.
 
 ### `--runs N`
@@ -179,6 +180,17 @@ token counts are the sum over every attempt that reported usage, empty replies
 included. The judge client is built with `max_retries=0`, so every retry is
 done and counted by the harness. If retries come from rate limits or timeouts,
 lower `--judge-concurrency`.
+
+One kind of HTTP 402 is also retried. OpenRouter sends it, with
+`error.metadata.limit_source` set to `openrouter_in_flight_budget`, when the
+credit reserved by the requests already in flight leaves no room for another one.
+The harness waits as long as the `Retry-After` header asks, but at least 1 and at
+most 60 seconds, plus up to a second of jitter. Without a usable header it backs
+off as above. These waits are queueing rather than faults: they have a cap of
+their own (`IN_FLIGHT_MAX_RETRIES`, 20 per comparison) and do not count toward
+the 5 calls. A comparison that reaches the cap is a judge failure whose error
+names the in-flight budget. If there are many, lower `--judge-concurrency`. Every
+other 402, such as an exhausted balance or key limit, fails at once.
 
 Each judge call caps output at `JUDGE_MAX_TOKENS` (32000, in
 `evals/judge.py`). Without a cap the provider reserves credit for the judge
@@ -369,7 +381,7 @@ Unless it was run with `--no-judge`, the file also has:
 | `wins_by_group`, `question_yes_counts_by_group`, `claim_counts_by_group` | Wins and ties, yes answers per question, and claims, for each side. By group and `overall`. |
 | `overlap_split` | `by_group`, the same split as the synthetic file's, and `unknown`, the comparisons it leaves out. |
 | `skipped_pairs` | Pairs that were not judged because a call had no explanation. |
-| `judge_failures`, `judge_retries` | Comparisons without a usable verdict, and repeated judge requests. |
+| `judge_failures`, `judge_retries`, `judge_in_flight_retries` | Comparisons without a usable verdict, repeated judge requests, and those of them that waited for the in-flight budget. |
 | `generation` | `failures` out of `calls` that gave no explanation. |
 | `retrieval` | `failures` out of the RAG-on `calls` in which retrieval failed, so that the traceback was all the model had. |
 
@@ -415,6 +427,9 @@ Below the win counts:
   timed out, failed, or returned an empty reply; if rate limits or timeouts
   make it high, lower `--judge-concurrency`. This is run
   duration, not the per-call latency reported below.
+- **In-flight budget retries**, only when there were any: how many of those
+  retries waited for credit held by other judge requests. It is printed near the
+  top. Lower `--judge-concurrency` to avoid them.
 
 - **Per-question yes counts**, split by group: how often each side
   correctly identified the cause, pointed at the fix location, proposed a
@@ -509,8 +524,9 @@ failed when its explanation is blank):
 - Each entry in `judgments` for a pair where either call failed:
   - `judgment_skipped: true`, `judge_failure: false`.
   - `generation_failed_sides`: `["rag_on"]`, `["rag_off"]`, or both.
-  - Only `fixture`, `group`, `run_index`, `rag_on_is_a`, and `retries` (0) are
-    set; there are no `winner_side`, `a`, or `b` fields.
+  - Only `fixture`, `group`, `run_index`, `rag_on_is_a`, `retries` (0) and
+    `in_flight_retries` (0) are set; there are no `winner_side`, `a`, or `b`
+    fields.
 
 Skipped pairs count toward no group's wins, ties, per-question counts, or
 claim counts, and are left out of the judge-failure ratio.

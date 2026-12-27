@@ -17,6 +17,7 @@ from evals.run import (
     judge_all,
     tag_overlap,
     tally_generation,
+    tally_in_flight_retries,
     tally_judgments,
     tally_overlap_split,
     tally_retries,
@@ -194,6 +195,7 @@ def tally(judgments, calls):
     return {
         **by_group,
         "judge_retries": tally_retries(judgments),
+        "judge_in_flight_retries": tally_in_flight_retries(judgments),
         "overlap_split": tally_overlap_split(judgments, GROUP_LABELS),
         "generation": tally_generation(calls),
         "retrieval": tally_retrieval(calls),
