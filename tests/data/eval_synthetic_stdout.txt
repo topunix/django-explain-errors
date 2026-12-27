@@ -5,6 +5,7 @@ Running 3 fixture(s) x 2 run(s) x 2 (RAG off/on)...
 Judging (concurrency 1)...
 
 Wrote 20260102T030405Z.json
+JUDGE FAILURES: 1 of 5 comparisons have no verdict. This run is incomplete.
 
 generator: gpt-6-luna   judge: anthropic/claude-sonnet-5
 fixtures: 3   calls: 12   judgments: 6

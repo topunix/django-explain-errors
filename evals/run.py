@@ -731,7 +731,13 @@ def tag_overlap(judgments, calls, segments_by_fixture):
 
 
 def judge_all(
-    fixtures, calls, exceptions_by_fixture, concurrency=1, seed=None, source_texts=None
+    fixtures,
+    calls,
+    exceptions_by_fixture,
+    concurrency=1,
+    seed=None,
+    source_texts=None,
+    positions=None,
 ):
     """Pair up each fixture+run's RAG-off and RAG-on calls and judge them.
     Returns the list of judgment records, in fixture-then-run order whatever
@@ -745,6 +751,9 @@ def judge_all(
 
     `source_texts` ({fixture_name: source_text}) is used as given when
     passed; otherwise it is built here with `build_judge_sources`.
+
+    `positions` ({(fixture_name, run_index): rag_on_is_a}) holds the positions
+    that are already settled. Nothing is drawn for those.
     """
     from evals.judge import compare, get_judge_client, get_judge_model
 
@@ -764,6 +773,9 @@ def judge_all(
             {c["run_index"] for c in calls if c["fixture"] == fixture.name}
         )
         for run_index in run_indices:
+            rag_on_is_a = (positions or {}).get((fixture.name, run_index))
+            if rag_on_is_a is None:
+                rag_on_is_a = rng.random() < 0.5
             jobs.append(
                 {
                     "fixture": fixture,
@@ -771,7 +783,7 @@ def judge_all(
                     "source_text": source_text,
                     "off_call": calls_by_key[(fixture.name, False, run_index)],
                     "on_call": calls_by_key[(fixture.name, True, run_index)],
-                    "rag_on_is_a": rng.random() < 0.5,
+                    "rag_on_is_a": rag_on_is_a,
                 }
             )
 
@@ -791,6 +803,7 @@ def judge_all(
                 "judgment_skipped": True,
                 "generation_failed_sides": failed_sides,
                 "retries": 0,
+                "in_flight_retries": 0,
             }
         judgment = compare(
             client,
@@ -935,6 +948,11 @@ def tally_retries(judgments):
     return sum(j.get("retries") or 0 for j in judgments)
 
 
+def tally_in_flight_retries(judgments):
+    """How many of those retries waited for the provider's in-flight budget."""
+    return sum(j.get("in_flight_retries") or 0 for j in judgments)
+
+
 def tally_latency(calls):
     result = {}
     for label, rag_enabled in (("rag_off", False), ("rag_on", True)):
@@ -988,6 +1006,30 @@ def estimate_cost_usd(model, prompt_tokens, completion_tokens):
     ) * pricing["completion"]
 
 
+def judge_failure_banner(judgments):
+    """The first line of the summary of a run with judge failures, or None if
+    it had none. The workflows look for its first two words.
+    """
+    judged = [j for j in judgments if not j.get("judgment_skipped")]
+    failures = sum(bool(j.get("judge_failure")) for j in judged)
+    if not failures:
+        return None
+    return (
+        f"JUDGE FAILURES: {failures} of {len(judged)} comparisons have no verdict. "
+        "This run is incomplete."
+    )
+
+
+def exit_status(results_path):
+    """The status to exit with after main() returned `results_path`: 1 if the
+    file has a judge failure. None is a run that had nothing to do.
+    """
+    if results_path is None:
+        return 0
+    results = json.loads(results_path.read_text(encoding="utf-8"))
+    return 1 if judge_failure_banner(results.get("judgments", [])) else 0
+
+
 def print_summary(
     fixtures,
     calls,
@@ -1013,6 +1055,9 @@ def print_summary(
     usage = tally_usage(calls)
     judge_usage = tally_judge_usage(judgments)
 
+    banner = judge_failure_banner(judgments)
+    if banner:
+        print(banner)
     print()
     print(f"generator: {generator_model}   judge: {judge_model}")
     print(f"fixtures: {len(fixtures)}   calls: {len(calls)}   judgments: {len(judgments)}")
@@ -1023,6 +1068,12 @@ def print_summary(
     print(f"Skipped pairs (generation failure, not judged): {skipped_pairs}")
     if judge_failures:
         print(f"judge failures: {judge_failures}")
+    in_flight_retries = tally_in_flight_retries(judgments)
+    if in_flight_retries:
+        print(
+            f"In-flight budget retries: {in_flight_retries} (judge requests that had to wait "
+            "for credit held by others; lower --judge-concurrency to avoid them)"
+        )
 
     # A judge that failed on more than a third of its calls didn't produce a
     # reliable sample -- printing win tallies from what's left reads as a
@@ -1272,4 +1323,4 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(exit_status(main()))

@@ -234,7 +234,7 @@ def write_patch(complete, prompt, sleep=time.sleep):
     tokens = {"prompt_tokens": None, "completion_tokens": None}
     raw_reply, edits, error, retries = None, [], None, 0
     try:
-        raw_reply, retries = create_with_retry(
+        raw_reply, retries, _ = create_with_retry(
             lambda: complete(prompt),
             MAX_ATTEMPTS,
             sleep,

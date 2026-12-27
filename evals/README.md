@@ -138,8 +138,13 @@ Each run:
 5. Writes `evals/results/<timestamp>.json` (git-ignored) with every call,
    every judgment, the generator and judge model names, the git SHA, the
    seed, wall-clock seconds per phase (`timing`), and judge retries (per
-   judgment as `retries`, and `judge_retries_total`).
+   judgment as `retries`, of which `in_flight_retries` waited for the in-flight
+   budget, and `judge_retries_total`).
 6. Prints a summary.
+
+It exits with status 1 if any comparison ended as a judge failure, after the
+results file is written and the summary printed. Pairs skipped for a generation
+failure do not change the exit status.
 
 ### `--runs N`
 
@@ -179,6 +184,17 @@ token counts are the sum over every attempt that reported usage, empty replies
 included. The judge client is built with `max_retries=0`, so every retry is
 done and counted by the harness. If retries come from rate limits or timeouts,
 lower `--judge-concurrency`.
+
+One kind of HTTP 402 is also retried. OpenRouter sends it, with
+`error.metadata.limit_source` set to `openrouter_in_flight_budget`, when the
+credit reserved by the requests already in flight leaves no room for another one.
+The harness waits as long as the `Retry-After` header asks, but at least 1 and at
+most 60 seconds, plus up to a second of jitter. Without a usable header it backs
+off as above. These waits are queueing rather than faults: they have a cap of
+their own (`IN_FLIGHT_MAX_RETRIES`, 20 per comparison) and do not count toward
+the 5 calls. A comparison that reaches the cap is a judge failure whose error
+names the in-flight budget. If there are many, lower `--judge-concurrency`. Every
+other 402, such as an exhausted balance or key limit, fails at once.
 
 Each judge call caps output at `JUDGE_MAX_TOKENS` (32000, in
 `evals/judge.py`). Without a cap the provider reserves credit for the judge
@@ -227,12 +243,15 @@ branch and inputs:
 | `runs` | `3` | `--runs` |
 | `fixture` | empty (all fixtures) | `--fixture`, passed only when set. One fixture name. |
 | `seed` | empty (unseeded) | `--seed`, passed only when set. Must be an integer. |
+| `judge_concurrency` | empty (the harness default, 8) | `--judge-concurrency`, passed only when set. Must be a positive integer. Lower it if judge requests are rate limited or wait for the in-flight budget. |
 | `generator_model` | empty (default `gpt-6-luna`) | `OPENAI_MODEL` env var, read by the fixture app settings. Empty means the default. |
 
 **Download results:** open the run page and use the Artifacts section
 (`eval-results`, kept 90 days), or run
 `gh run download <run-id> -n eval-results`. The run page also shows a short
-summary parsed from the results JSON.
+summary parsed from the results JSON. A run with judge failures ends as a failed
+job, with the count in the first line of that summary. Its results file is
+uploaded all the same.
 
 CI latency numbers are not comparable with local runs. Hosted runners differ
 in CPU and network path, so compare latency only between CI runs.
@@ -343,6 +362,8 @@ The project's code is never run. With no fixtures, it says so and exits.
 - `--no-judge`: only explain. No judge credentials are needed.
 - `--seed N`, `--judge-concurrency N`: as for `evals/run.py` (see
   [Running it](#running-it)).
+- `--rejudge PATH`, `--rejudge-all`: explain nothing and judge a saved results
+  file again (see [Judging a saved file again](#judging-a-saved-file-again)).
 
 It uses the generator's and the judge's environment variables above, and needs
 the `[rag]` extra and git. Indexes are cached, so a second run embeds only its queries.
@@ -363,15 +384,19 @@ Unless it was run with `--no-judge`, the file also has:
 | `judge_model`, `seed`, `timing`, `judge_sources` | As in the synthetic results file. |
 | `judgments` | One per pair of calls, as in the synthetic file, `overlap` included. `group` is `fix_in_traceback` or `fix_outside_traceback`. |
 | `tallies` | The counts below. |
+| `rejudged_from` | Only in a file that `--rejudge` wrote. See [Judging a saved file again](#judging-a-saved-file-again). |
 
 | Field of `tallies` | Meaning |
 |---|---|
 | `wins_by_group`, `question_yes_counts_by_group`, `claim_counts_by_group` | Wins and ties, yes answers per question, and claims, for each side. By group and `overall`. |
 | `overlap_split` | `by_group`, the same split as the synthetic file's, and `unknown`, the comparisons it leaves out. |
 | `skipped_pairs` | Pairs that were not judged because a call had no explanation. |
-| `judge_failures`, `judge_retries` | Comparisons without a usable verdict, and repeated judge requests. |
+| `judge_failures`, `judge_retries`, `judge_in_flight_retries` | Comparisons without a usable verdict, repeated judge requests, and those of them that waited for the in-flight budget. |
 | `generation` | `failures` out of `calls` that gave no explanation. |
 | `retrieval` | `failures` out of the RAG-on `calls` in which retrieval failed, so that the traceback was all the model had. |
+
+Like `evals/run.py`, it exits with status 1 if there were judge failures, once
+the results file is written.
 
 The printed summary has the same counts, after a line per fixture with how many
 frames were mapped and how many recorded lines have drifted. It is laid out like
@@ -383,13 +408,85 @@ groups mean, how the replay works and its limits are in "Real-world fixtures" in
 METHODOLOGY.md.
 
 **In CI:** Actions tab > Real-world evals > Run workflow
-(`.github/workflows/real-world-evals.yml`, manual only). It takes the inputs of
-the `Evals` workflow, `runs`, `fixture`, `seed` and `generator_model`, and the same
-secrets and variables (see [Running in CI](#running-in-ci)). The summary is on the
-run page, and the results file is in the `real-world-eval-results` artifact, kept
-90 days. With no fixtures, the run succeeds and there is no artifact.
+(`.github/workflows/real-world-evals.yml`, manual only). It takes the same secrets
+and variables as the `Evals` workflow (see [Running in CI](#running-in-ci)) and
+these inputs:
+
+| Input | Default | Harness flag |
+|---|---|---|
+| `runs` | `3` | `--runs` |
+| `fixture` | empty (all fixtures) | `--fixture`, passed only when set. One fixture name. |
+| `seed` | empty (unseeded) | `--seed`, passed only when set. Must be an integer. |
+| `judge_concurrency` | empty (the harness default, 8) | `--judge-concurrency`, passed only when set. Must be a positive integer. |
+| `generator_model` | empty (default `gpt-6-luna`) | `OPENAI_MODEL` env var. |
+| `rejudge_run_id` | empty (a new run) | `--rejudge`, on the results file of that run of this workflow. The number in the run page's URL. `runs`, `fixture` and `generator_model` are ignored then. |
+| `rejudge_all` | `false` | `--rejudge-all`. Needs `rejudge_run_id`. |
+
+The summary is on the run page, and the results file is in the
+`real-world-eval-results` artifact, kept 90 days. A run with judge failures ends
+as a failed job, with the count above the summary and in an error annotation. Its
+results file is uploaded all the same, so its run ID can be given as
+`rejudge_run_id`. With no fixtures, or nothing to judge again, the run succeeds
+and there is no artifact.
+
+### Judging a saved file again
+
+```bash
+export EVAL_JUDGE_API_KEY=...
+export EVAL_JUDGE_BASE_URL=https://openrouter.ai/api/v1
+export EVAL_JUDGE_MODEL=anthropic/claude-...
+python evals/real_world/run.py --rejudge evals/results/real-world-20261225T044757Z.json
+```
+
+This judges the explanations that are already in a results file, for example
+after a run that lost comparisons to judge failures. It explains nothing and
+builds no index, so it needs neither `OPENAI_API_KEY` nor the `[rag]` extra, and
+only the judge is paid for.
+
+- By default it judges the pairs whose judgment is a judge failure, and the pairs
+  that have none because the file was made with `--no-judge`. Every other judgment
+  is kept as it is.
+- With `--rejudge-all` it judges every pair that has two explanations.
+- A pair keeps its recorded A/B position. Only a pair that has none draws one,
+  from `--seed`.
+- `--runs`, `--fixture`, `--no-judge` and `--allow-index-cost` cannot be used
+  with it.
+
+It stops before anything is paid for if the new judgments would not be comparable
+with the ones in the file:
+
+- a fixture is gone, or is at another commit than the one it was explained at;
+- the source for the judge, which is built again from that commit, does not have
+  the `sha256` in the file's `judge_sources`;
+- `EVAL_JUDGE_MODEL` is not the file's `judge_model`. With `--rejudge-all` it may
+  be another model, which is then recorded.
+
+It does not notice a change to the judge prompt or to a fixture's expected cause.
+Compare the two git SHAs in the new file if that matters.
+
+The result is a new `real-world-<timestamp>.json`. The file it started from is
+never changed, and if there is no pair to judge no file is written. What the
+generator produced is carried over (`calls`, `fixtures`, `git_sha`,
+`generator_model`, `embedding_model` and `runs`), and so are `judge_sources` and
+`seed` if the file has them. The tallies are counted again over all judgments.
+`timing` is that of the judging alone, with 0 for `generator_seconds`. New fields:
+
+- Each new judgment has `rejudged: true`.
+- `rejudged_from`: the `file` it started from and that file's `timestamp`; the
+  `git_sha` of the code that judged again; the `mode`, `failures` or `all`; and
+  `rejudged`, how many pairs the judge was asked about.
+
+A new judgment keeps the `overlap` recorded for its pair. Where there is none, it
+is worked out from the recorded retrieval. The paths in there are those of the
+machine that explained the fixture, so they are matched from the checkout's
+directory on, whose name has the commit in it. If a path cannot be matched, the
+overlap is `unknown`.
 
 ## Reading the summary
+
+If the first line starts with `JUDGE FAILURES`, that many comparisons have no
+verdict and the run is incomplete, whatever the counts below it say. The process
+also exits with status 1.
 
 Read the win counts **per group**, not just the aggregate. The aggregate
 hides which class of error RAG actually helps with. Fixtures split into two
@@ -415,6 +512,9 @@ Below the win counts:
   timed out, failed, or returned an empty reply; if rate limits or timeouts
   make it high, lower `--judge-concurrency`. This is run
   duration, not the per-call latency reported below.
+- **In-flight budget retries**, only when there were any: how many of those
+  retries waited for credit held by other judge requests. It is printed near the
+  top. Lower `--judge-concurrency` to avoid them.
 
 - **Per-question yes counts**, split by group: how often each side
   correctly identified the cause, pointed at the fix location, proposed a
@@ -509,8 +609,9 @@ failed when its explanation is blank):
 - Each entry in `judgments` for a pair where either call failed:
   - `judgment_skipped: true`, `judge_failure: false`.
   - `generation_failed_sides`: `["rag_on"]`, `["rag_off"]`, or both.
-  - Only `fixture`, `group`, `run_index`, `rag_on_is_a`, and `retries` (0) are
-    set; there are no `winner_side`, `a`, or `b` fields.
+  - Only `fixture`, `group`, `run_index`, `rag_on_is_a`, `retries` (0) and
+    `in_flight_retries` (0) are set; there are no `winner_side`, `a`, or `b`
+    fields.
 
 Skipped pairs count toward no group's wins, ties, per-question counts, or
 claim counts, and are left out of the judge-failure ratio.

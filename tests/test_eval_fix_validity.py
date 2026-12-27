@@ -285,6 +285,16 @@ class WritePatchTest(unittest.TestCase):
             self.assertEqual(call.args, ("the prompt",))
         return record, complete.call_count
 
+    def test_a_refusal_for_the_in_flight_budget_is_retried(self):
+        body = {"metadata": {"limit_source": "openrouter_in_flight_budget"}}
+        refusal = _openai_error(openai.APIStatusError, status_code=402, body=body)
+        clean, _ = self._write(_response(FIX_REPLY))
+        # More of them than there are attempts.
+        record, calls = self._write(*[refusal] * 6, _response(FIX_REPLY))
+        self.assertEqual(calls, 7)
+        # Counted in `retries`, with no field of their own.
+        self.assertEqual(record, {**clean, "retries": 6})
+
     def test_fix_is_recorded_with_its_reply_and_tokens(self):
         record, calls = self._write(_response(FIX_REPLY))
         self.assertEqual(calls, 1)

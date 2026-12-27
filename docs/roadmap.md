@@ -288,6 +288,16 @@ relative to the previous baseline.
   stale-index warning at retrieval time.
   Deferred 2026-10-11 pending the retrieval-arms eval; spec parked on claude/rag-index-staleness-warning-kqm42b (docs/tasks/rag-index-staleness-warning.md).
 
+- **empty-generator-replies** (unscheduled): find out why RAG-on calls sometimes return an
+  empty explanation. Across two real-world runs, 3 of 84 RAG-on calls returned one at the
+  1,000-token output limit and 0 of 84 RAG-off calls did. Too few to conclude from.
+  Investigate whether reasoning tokens use up the limit on the longer RAG-on prompt: read
+  `generation_error`, `completion_tokens` and `rag_enabled` in the `calls` of saved results
+  files before changing anything.
+  Candidate responses to weigh, not decided: a higher default limit when RAG is on, or one
+  retry on an empty reply.
+  Verify: `evals/README.md` on `main` states the cause of the empty RAG-on replies.
+
 ## Rejected (recorded so it does not resurface)
 - **Editor extension or MCP server for IDE consumption.** VS Code, PyCharm, and Zed all have
   integrated terminals, so `runserver` output is already inside the editor. The browser, not

@@ -327,6 +327,7 @@ class JudgeCallsTest(JudgingTestCase):
         self.assertEqual(tallies["judge_failures"], 1)
         self.assertEqual(tallies["skipped_pairs"], 1)
         self.assertEqual(tallies["judge_retries"], 1)
+        self.assertEqual(tallies["judge_in_flight_retries"], 0)
         self.assertEqual(tallies["generation"], {"failures": 1, "calls": 10})
         self.assertEqual(tallies["retrieval"], {"failures": 1, "calls": 5})
         split = tallies["overlap_split"]

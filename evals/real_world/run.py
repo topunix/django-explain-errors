@@ -6,6 +6,11 @@ RAG, and have the judge compare the two.
 
 Costs money: it calls the embeddings and the chat API, and the judge. How it
 works is in "Real-world fixtures" in evals/METHODOLOGY.md.
+
+    python evals/real_world/run.py --rejudge PATH [--rejudge-all]
+
+judges the explanations in a saved results file again, and calls nothing but the
+judge.
 """
 import argparse
 import datetime
@@ -40,11 +45,25 @@ from evals.real_world.judging import (  # noqa: E402
     tally_retrieval,
 )
 from evals.real_world.loader import FIXTURES_DIR, FixtureError, load_fixtures  # noqa: E402
+from evals.real_world.rejudge import (  # noqa: E402
+    RejudgeError,
+    check_judge_model,
+    check_judge_sources,
+    load_results,
+    merge_judgments,
+    pair_of,
+    pairs_to_judge,
+    recorded_fixtures,
+    recorded_positions,
+    relocate_retrieval,
+)
 from evals.real_world.replay import build_exception, record_call  # noqa: E402
 from evals.run import (  # noqa: E402
     DEFAULT_JUDGE_CONCURRENCY,
     RESULTS_DIR,
     _git_sha,
+    _source_texts_from_segments,
+    exit_status,
     judge_sources_record,
     print_summary,
 )
@@ -82,6 +101,14 @@ def prepare(fixture, checkouts_dir):
     for line in describe_frames(mapped, checks):
         print(f"{fixture.name}: {line}")
     return Prepared(fixture, checkout, mapped, checks)
+
+
+def _segments(prepared):
+    """What the judge is shown of each fixture's source, by fixture name."""
+    return {
+        fixture.name: judge_segments(fixture, checkout, mapped)
+        for fixture, checkout, mapped, _ in prepared
+    }
 
 
 def replay(middleware, prepared, index, runs):
@@ -144,7 +171,7 @@ def _parse_args(argv):
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
     parser.add_argument(
-        "--runs", type=int, default=1, help="calls per fixture, without and with RAG (default 1)"
+        "--runs", type=int, help="calls per fixture, without and with RAG (default 1)"
     )
     parser.add_argument(
         "--fixture", action="append", metavar="NAME", help="only this fixture (repeatable)"
@@ -164,7 +191,29 @@ def _parse_args(argv):
     parser.add_argument(
         "--seed", type=int, help="seed the draws of which explanation the judge sees first"
     )
+    parser.add_argument(
+        "--rejudge", metavar="PATH",
+        help="explain nothing: judge the pairs in this results file that have no verdict",
+    )
+    parser.add_argument(
+        "--rejudge-all", action="store_true",
+        help="with --rejudge, judge every pair in the file that has two explanations",
+    )
     args = parser.parse_args(argv)
+    if args.rejudge is None:
+        if args.rejudge_all:
+            parser.error("--rejudge-all needs --rejudge")
+    else:
+        given = [option for option, is_given in (
+            ("--runs", args.runs is not None),
+            ("--fixture", args.fixture),
+            ("--no-judge", not args.judge),
+            ("--allow-index-cost", args.allow_index_cost),
+        ) if is_given]
+        if given:
+            parser.error(f"--rejudge cannot be combined with {', '.join(given)}")
+    if args.runs is None:
+        args.runs = 1
     if args.runs < 1:
         parser.error("--runs must be at least 1")
     if args.judge_concurrency < 1:
@@ -182,21 +231,35 @@ def _select(fixtures, names, parser):
     return [fixture for fixture in fixtures if fixture.name in names]
 
 
+def _results_path(results_dir, timestamp):
+    return results_dir / f"real-world-{timestamp}.json"
+
+
+def _new_timestamp(results_dir):
+    """The time, once it is one that no results file has yet."""
+    while True:
+        now = datetime.datetime.now(datetime.timezone.utc)
+        timestamp = now.strftime("%Y%m%dT%H%M%SZ")
+        if not _results_path(results_dir, timestamp).exists():
+            return timestamp
+        time.sleep(0.1)
+
+
 def _write_results(results, results_dir):
     results_dir.mkdir(parents=True, exist_ok=True)
-    path = results_dir / f"real-world-{results['timestamp']}.json"
+    path = _results_path(results_dir, results["timestamp"])
     path.write_text(json.dumps(results, indent=2), encoding="utf-8")
     return path
 
 
-def judge(fixtures, calls, segments, args, generator_seconds):
+def judge(fixtures, calls, segments, args, generator_seconds, positions=None):
     """Have the judge compare the explanations. Returns what that adds to the
-    results.
+    results. `positions` are as for judge_all().
     """
     print(f"Judging (concurrency {args.judge_concurrency})...")
     start = time.perf_counter()
     source_texts, judgments = judge_calls(
-        fixtures, calls, segments, args.judge_concurrency, args.seed
+        fixtures, calls, segments, args.judge_concurrency, args.seed, positions
     )
     return {
         "judge_model": get_judge_model(),
@@ -212,7 +275,67 @@ def judge(fixtures, calls, segments, args, generator_seconds):
     }
 
 
-def _print_results(fixtures, results):
+def rejudge(args, fixtures, checkouts_dir):
+    """Judge pairs of explanations in the results file `args.rejudge` again.
+    Returns new results, or None if there is no pair to judge. Raises
+    RejudgeError, FetchError or JudgeSourceError before anything is paid for.
+    """
+    saved = load_results(args.rejudge)
+    pairs = pairs_to_judge(saved, args.rejudge_all)
+    if not pairs:
+        print(f"Every pair in {args.rejudge} has a verdict or lacks an explanation. Nothing to do.")
+        return None
+    fixtures = recorded_fixtures(saved, fixtures)
+    try:
+        get_judge_client()
+        judge_model = get_judge_model()
+    except ValueError as exc:
+        raise RejudgeError(str(exc)) from exc
+    if not args.rejudge_all:
+        check_judge_model(saved, judge_model)
+
+    prepared = [prepare(fixture, checkouts_dir) for fixture in fixtures]
+    segments = _segments(prepared)
+    judge_sources = judge_sources_record(_source_texts_from_segments(segments), segments)
+    check_judge_sources(saved, judge_sources)
+
+    checkouts = {one.fixture.name: one.checkout for one in prepared}
+    calls = [
+        relocate_retrieval(call, checkouts[call["fixture"]])
+        for call in saved["calls"] if pair_of(call) in pairs
+    ]
+    judged = judge(fixtures, calls, segments, args, 0.0, recorded_positions(saved))
+    judgments = merge_judgments(saved, judged["judgments"])
+    count = sum(not judgment.get("judgment_skipped") for judgment in judged["judgments"])
+    print(f"Judged {count} of the {len(judgments)} pairs in {args.rejudge}")
+    return {
+        **saved,
+        **judged,
+        # The seed of the recorded positions, and the spans on the machine that
+        # the recorded retrievals are from.
+        "seed": saved.get("seed", args.seed),
+        "judge_sources": saved.get("judge_sources", judge_sources),
+        "tallies": tally(judgments, saved["calls"]),
+        "judgments": judgments,
+        "rejudged_from": {
+            "file": Path(args.rejudge).name,
+            "timestamp": saved["timestamp"],
+            "git_sha": _git_sha(),
+            "mode": "all" if args.rejudge_all else "failures",
+            "rejudged": count,
+        },
+    }
+
+
+def _finish(results, results_dir):
+    """Write `results` to a file of their own, then print them. Returns its path."""
+    out_path = _write_results(results, results_dir)
+    _print_results(results)
+    print(f"\nWrote {out_path}")
+    return out_path
+
+
+def _print_results(results):
     calls = results["calls"]
     print("\nReal-world fixtures. Do not merge these numbers with the synthetic set's.")
     for name, record in results["fixtures"].items():
@@ -232,7 +355,7 @@ def _print_results(fixtures, results):
         return
     tallies = results["tallies"]
     print_summary(
-        fixtures, calls, results["judgments"],
+        results["fixtures"], calls, results["judgments"],
         results["generator_model"], results["judge_model"], results["timing"],
         group_labels={**GROUP_LABELS, OVERALL: OVERALL},
         tallied=tallies, split=tallies["overlap_split"],
@@ -242,12 +365,22 @@ def _print_results(fixtures, results):
 def main(
     argv=None, fixtures_dir=FIXTURES_DIR, checkouts_dir=CHECKOUTS_DIR, results_dir=RESULTS_DIR
 ):
-    """Returns the path of the results file, or None if there are no fixtures."""
+    """Returns the path of the results file, or None if there was nothing to do."""
     parser, args = _parse_args(argv)
     try:
         fixtures = load_fixtures(fixtures_dir)
     except FixtureError as exc:
         sys.exit(str(exc))
+    if args.rejudge is not None:
+        _setup_django()
+        try:
+            results = rejudge(args, fixtures, checkouts_dir)
+        except (RejudgeError, FetchError, JudgeSourceError) as exc:
+            sys.exit(str(exc))
+        if results is None:
+            return None
+        results["timestamp"] = _new_timestamp(results_dir)
+        return _finish(results, results_dir)
     if not fixtures:
         print(f"No real-world fixtures in {fixtures_dir}. Nothing to do.")
         return None
@@ -271,10 +404,7 @@ def main(
     try:
         prepared = [prepare(fixture, checkouts_dir) for fixture in fixtures]
         if args.judge:
-            segments = {
-                fixture.name: judge_segments(fixture, checkout, mapped)
-                for fixture, checkout, mapped, _ in prepared
-            }
+            segments = _segments(prepared)
         indexes = [
             get_index(fixture, checkout, args.allow_index_cost)
             for fixture, checkout, _, _ in prepared
@@ -288,10 +418,9 @@ def main(
         calls += replay(middleware, one, index, args.runs)
     generator_seconds = time.perf_counter() - start
 
-    now = datetime.datetime.now(datetime.timezone.utc)
     results = {
         "fixture_set": "real_world",
-        "timestamp": now.strftime("%Y%m%dT%H%M%SZ"),
+        "timestamp": _new_timestamp(results_dir),
         "git_sha": _git_sha(),
         "generator_model": middleware.model,
         "embedding_model": get_embed_model(),
@@ -304,12 +433,8 @@ def main(
     }
     if args.judge:
         results.update(judge(fixtures, calls, segments, args, generator_seconds))
-
-    out_path = _write_results(results, results_dir)
-    _print_results(fixtures, results)
-    print(f"\nWrote {out_path}")
-    return out_path
+    return _finish(results, results_dir)
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(exit_status(main()))
