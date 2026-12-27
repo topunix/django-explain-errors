@@ -15,6 +15,10 @@ on:
         description: "Integer seed for A/B position draws (harness --seed). Empty means unseeded."
         type: string
         default: ""
+      judge_concurrency:
+        description: "Judge comparisons in flight at once (harness --judge-concurrency). Empty uses the harness default."
+        type: string
+        default: ""
       generator_model:
         description: "Generator model (OPENAI_MODEL). Empty uses the default, gpt-6-luna."
         type: string
@@ -42,6 +46,7 @@ jobs:
           RUNS: ${{ inputs.runs }}
           FIXTURE: ${{ inputs.fixture }}
           SEED: ${{ inputs.seed }}
+          JUDGE_CONCURRENCY: ${{ inputs.judge_concurrency }}
           OPENAI_MODEL: ${{ inputs.generator_model }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           EVAL_JUDGE_API_KEY: ${{ secrets.EVAL_JUDGE_API_KEY }}
@@ -65,6 +70,13 @@ jobs:
               exit 1
             fi
             args+=(--seed "$SEED")
+          fi
+          if [ -n "$JUDGE_CONCURRENCY" ]; then
+            if ! [[ "$JUDGE_CONCURRENCY" =~ ^[0-9]+$ ]] || [ "$JUDGE_CONCURRENCY" -lt 1 ]; then
+              echo "::error::judge_concurrency must be a positive integer, got '$JUDGE_CONCURRENCY'"
+              exit 1
+            fi
+            args+=(--judge-concurrency "$JUDGE_CONCURRENCY")
           fi
           python evals/run.py "${args[@]}"
       - name: Write summary

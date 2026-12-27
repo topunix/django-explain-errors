@@ -239,6 +239,7 @@ branch and inputs:
 | `runs` | `3` | `--runs` |
 | `fixture` | empty (all fixtures) | `--fixture`, passed only when set. One fixture name. |
 | `seed` | empty (unseeded) | `--seed`, passed only when set. Must be an integer. |
+| `judge_concurrency` | empty (the harness default, 8) | `--judge-concurrency`, passed only when set. Must be a positive integer. Lower it if judge requests are rate limited or wait for the in-flight budget. |
 | `generator_model` | empty (default `gpt-6-luna`) | `OPENAI_MODEL` env var, read by the fixture app settings. Empty means the default. |
 
 **Download results:** open the run page and use the Artifacts section
@@ -395,11 +396,21 @@ groups mean, how the replay works and its limits are in "Real-world fixtures" in
 METHODOLOGY.md.
 
 **In CI:** Actions tab > Real-world evals > Run workflow
-(`.github/workflows/real-world-evals.yml`, manual only). It takes the inputs of
-the `Evals` workflow, `runs`, `fixture`, `seed` and `generator_model`, and the same
-secrets and variables (see [Running in CI](#running-in-ci)). The summary is on the
-run page, and the results file is in the `real-world-eval-results` artifact, kept
-90 days. With no fixtures, the run succeeds and there is no artifact.
+(`.github/workflows/real-world-evals.yml`, manual only). It takes the same secrets
+and variables as the `Evals` workflow (see [Running in CI](#running-in-ci)) and
+these inputs:
+
+| Input | Default | Harness flag |
+|---|---|---|
+| `runs` | `3` | `--runs` |
+| `fixture` | empty (all fixtures) | `--fixture`, passed only when set. One fixture name. |
+| `seed` | empty (unseeded) | `--seed`, passed only when set. Must be an integer. |
+| `judge_concurrency` | empty (the harness default, 8) | `--judge-concurrency`, passed only when set. Must be a positive integer. |
+| `generator_model` | empty (default `gpt-6-luna`) | `OPENAI_MODEL` env var. |
+
+The summary is on the run page, and the results file is in the
+`real-world-eval-results` artifact, kept 90 days. With no fixtures, the run
+succeeds and there is no artifact.
 
 ## Reading the summary
 
