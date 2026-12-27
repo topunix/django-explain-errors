@@ -45,6 +45,7 @@ from evals.run import (  # noqa: E402
     DEFAULT_JUDGE_CONCURRENCY,
     RESULTS_DIR,
     _git_sha,
+    exit_status,
     judge_sources_record,
     print_summary,
 )
@@ -312,4 +313,4 @@ def main(
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(exit_status(main()))

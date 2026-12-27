@@ -632,6 +632,7 @@ class RunTest(ReplayTestCase):
         ):
             self.assertIn(line, output)
         self.assertNotIn("Group A", output)
+        self.assertNotIn("JUDGE FAILURES", output)
 
         # No line of the fix, short ones included, reaches the judge.
         prompts = json.loads((self.tmp / "judge_prompts.json").read_text(encoding="utf-8"))
@@ -644,6 +645,25 @@ class RunTest(ReplayTestCase):
             self.assertIn("order = find_latest_order(request)", prompt)
             for line in added:
                 self.assertNotIn(line, prompt)
+
+    @requires_sqlite_vec
+    def test_judge_failures(self):
+        self.write_fixture()
+        result = self.run_main(
+            "--runs", "2", "--judge-concurrency", "1", EVAL_E2E_JUDGE_FAILURES="1"
+        )
+        self.assertEqual(result.returncode, 1, result.stderr)
+        [path] = self.results()
+        data = json.loads(path.read_text(encoding="utf-8"))
+        self.assertEqual([j["judge_failure"] for j in data["judgments"]], [False, True])
+        self.assertEqual(data["tallies"]["judge_failures"], 1)
+        self.assertIn(f"Wrote {path}", result.stdout)
+        lines = result.stdout.splitlines()
+        banner = lines.index(
+            "JUDGE FAILURES: 1 of 2 comparisons have no verdict. This run is incomplete."
+        )
+        # The first line of the summary proper.
+        self.assertEqual(lines[banner + 1:banner + 3], ["", "generator: gpt-6-luna   judge: judge-test-model"])
 
     @requires_sqlite_vec
     def test_without_a_judge_nothing_is_paid_for(self):

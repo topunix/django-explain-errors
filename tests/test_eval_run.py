@@ -10,6 +10,7 @@ import io
 import json
 import logging
 import os
+import re
 import subprocess
 import sys
 import random
@@ -18,6 +19,7 @@ import tempfile
 import threading
 import time
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 from evals.fixtures import FIXTURES_BY_NAME
@@ -30,6 +32,7 @@ from evals.run import (
     build_judge_sources,
     comparison_overlap,
     estimate_cost_usd,
+    exit_status,
     is_generation_failure,
     judge_all,
     parse_generation_error,
@@ -902,9 +905,6 @@ class TallyRetriesTest(unittest.TestCase):
         )
 
     def test_summary_mentions_in_flight_retries_only_if_there_were_any(self):
-        import contextlib
-        import io
-
         for count, printed in ((0, False), (3, True)):
             out = io.StringIO()
             with self.subTest(count), contextlib.redirect_stdout(out):
@@ -912,6 +912,53 @@ class TallyRetriesTest(unittest.TestCase):
             text = out.getvalue()
             self.assertEqual(f"In-flight budget retries: {count}" in text, printed)
             self.assertEqual("lower --judge-concurrency" in text, printed)
+
+
+class JudgeFailuresTest(unittest.TestCase):
+    """What a run with judge failures says first, and exits with."""
+
+    FAILED = {"group": "A", "judge_failure": True, "error": "bad"}
+
+    def _first_line(self, judgments):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            print_summary([], [], judgments, "g", "j")
+        return out.getvalue().split("\n")[0], out.getvalue()
+
+    def _exit_status(self, results):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "results.json"
+            path.write_text(json.dumps(results), encoding="utf-8")
+            return exit_status(path)
+
+    def test_the_banner_comes_first(self):
+        # A skipped pair is no comparison, and no failure.
+        judgments = [_judgment("A", "tie")] * 3 + [self.FAILED, _skipped("A", ["rag_on"])]
+        first_line, text = self._first_line(judgments)
+        self.assertEqual(
+            first_line,
+            "JUDGE FAILURES: 1 of 4 comparisons have no verdict. This run is incomplete.",
+        )
+        # The rule for failures above a third is another matter.
+        self.assertNotIn("RUN INCOMPLETE", text)
+        self.assertIn("Wins by group", text)
+        self.assertEqual(self._exit_status({"judgments": judgments}), 1)
+
+    def test_a_run_that_is_mostly_failures_says_both(self):
+        first_line, text = self._first_line([self.FAILED])
+        self.assertTrue(first_line.startswith("JUDGE FAILURES: 1 of 1 "))
+        self.assertIn("RUN INCOMPLETE: 1/1 judge calls failed", text)
+
+    def test_no_failures(self):
+        judgments = [_judgment("A", "tie"), _skipped("A", ["rag_on"])]
+        first_line, text = self._first_line(judgments)
+        self.assertEqual(first_line, "")
+        self.assertNotIn("JUDGE FAILURES", text)
+        self.assertEqual(self._exit_status({"judgments": judgments}), 0)
+
+    def test_nothing_judged(self):
+        self.assertEqual(self._exit_status({"calls": []}), 0)
+        self.assertEqual(exit_status(None), 0)
 
 
 class FixtureSettingsModelTest(unittest.TestCase):
@@ -1071,6 +1118,24 @@ class EvalHarnessEndToEndTest(unittest.TestCase):
             )
             self.assertTrue(judgment["a"]["no_fabrication"])
             self.assertFalse(judgment["b"]["no_fabrication"])
+
+    @requires_sqlite_vec
+    def test_judge_failures_give_exit_status_1_after_the_results_file(self):
+        proc = subprocess.run(
+            [sys.executable, "-m", "tests._eval_harness_e2e_runner", "--fixture", "none_attribute"],
+            cwd=REPO_ROOT,
+            env=dict(os.environ, EVAL_E2E_JUDGE_FAILS="1"),
+            capture_output=True,
+            text=True,
+            timeout=180,
+        )
+        written = re.search(r"^Wrote (.+)\n(.*)$", proc.stdout, re.M)
+        self.assertIsNotNone(written, proc.stdout + proc.stderr)
+        path = Path(written[1])
+        self.addCleanup(path.unlink)
+        self.assertEqual(proc.returncode, 1, proc.stderr)
+        self.assertTrue(json.loads(path.read_text())["judgments"][0]["judge_failure"])
+        self.assertTrue(written[2].startswith("JUDGE FAILURES: 1 of 1 comparisons"), written[2])
 
 
 class RetrievalCaptureHandlerTest(unittest.TestCase):

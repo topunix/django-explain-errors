@@ -1,6 +1,6 @@
 """Subprocess helper for test_eval_run.EvalHarnessEndToEndTest.
 
-Runs `evals.run.main()` with both the generator (chat + embeddings) and the
+Runs `evals/run.py` as a script, down to its exit status, with both the generator (chat + embeddings) and the
 judge fully mocked, in a separate process from the main test suite.
 
 That separation is required, not just convenient: `evals.run.main()` calls
@@ -11,9 +11,12 @@ populates its app registry once per process and ignores later attempts to
 redo it with different settings, so `blog.models` would never become a
 valid app in-process -- this has to run somewhere Django hasn't been set up
 yet.
+
+With EVAL_E2E_JUDGE_FAILS set, no reply of the judge can be parsed.
 """
 import json
 import os
+import runpy
 import sys
 from unittest.mock import MagicMock, patch
 
@@ -47,8 +50,9 @@ def _fake_generator_client(**kwargs):
 
 def _fake_judge_client():
     client = MagicMock()
+    reply = "not JSON" if os.environ.get("EVAL_E2E_JUDGE_FAILS") else JUDGE_RESPONSE_TEXT
     client.chat.completions.create.return_value = MagicMock(
-        choices=[MagicMock(message=MagicMock(content=JUDGE_RESPONSE_TEXT))],
+        choices=[MagicMock(message=MagicMock(content=reply))],
         usage=MagicMock(prompt_tokens=200, completion_tokens=80),
     )
     return client
@@ -62,11 +66,9 @@ def main():
 
     with patch("openai.OpenAI", side_effect=_fake_generator_client):
         with patch("evals.judge.get_judge_client", return_value=_fake_judge_client()):
-            from evals.run import main as run_main
-
             log_path = os.environ.get("EVAL_E2E_COMPARE_LOG")
             if not log_path:
-                run_main(sys.argv[1:])
+                runpy.run_module("evals.run", run_name="__main__")
             else:
                 # Record the source_text each compare() call received, so a
                 # test can check it against the results JSON's judge_sources.
@@ -81,10 +83,12 @@ def main():
                         client, model, traceback, fixture, source_text, *a, **kw
                     )
 
-                with patch("evals.judge.compare", side_effect=recording_compare):
-                    run_main(sys.argv[1:])
-                with open(log_path, "w") as f:
-                    json.dump({k: sorted(v) for k, v in received.items()}, f)
+                try:
+                    with patch("evals.judge.compare", side_effect=recording_compare):
+                        runpy.run_module("evals.run", run_name="__main__")
+                finally:
+                    with open(log_path, "w") as f:
+                        json.dump({k: sorted(v) for k, v in received.items()}, f)
 
 
 if __name__ == "__main__":

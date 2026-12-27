@@ -86,6 +86,8 @@ jobs:
           python - <<'PY' >> "$GITHUB_STEP_SUMMARY"
           import glob, json, os, statistics
 
+          from evals.run import judge_failure_banner
+
           files = sorted(glob.glob("evals/results/*.json"))
           if not files:
               print("No results file was written.")
@@ -107,6 +109,10 @@ jobs:
           gen_failures = sum(1 for c in data["calls"] if gen_failed(c))
           with open(os.environ["GITHUB_OUTPUT"], "a") as out:
               out.write(f"generation_failures={gen_failures}\n")
+          banner = judge_failure_banner(judgments)
+          if banner:
+              print(f"**{banner}**")
+              print()
           print("## Eval results")
           print()
           print(f"- File: `{os.path.basename(path)}`")

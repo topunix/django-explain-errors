@@ -994,6 +994,30 @@ def estimate_cost_usd(model, prompt_tokens, completion_tokens):
     ) * pricing["completion"]
 
 
+def judge_failure_banner(judgments):
+    """The first line of the summary of a run with judge failures, or None if
+    it had none. The workflows look for its first two words.
+    """
+    judged = [j for j in judgments if not j.get("judgment_skipped")]
+    failures = sum(bool(j.get("judge_failure")) for j in judged)
+    if not failures:
+        return None
+    return (
+        f"JUDGE FAILURES: {failures} of {len(judged)} comparisons have no verdict. "
+        "This run is incomplete."
+    )
+
+
+def exit_status(results_path):
+    """The status to exit with after main() returned `results_path`: 1 if the
+    file has a judge failure. None is a run that had nothing to do.
+    """
+    if results_path is None:
+        return 0
+    results = json.loads(results_path.read_text(encoding="utf-8"))
+    return 1 if judge_failure_banner(results.get("judgments", [])) else 0
+
+
 def print_summary(
     fixtures,
     calls,
@@ -1019,6 +1043,9 @@ def print_summary(
     usage = tally_usage(calls)
     judge_usage = tally_judge_usage(judgments)
 
+    banner = judge_failure_banner(judgments)
+    if banner:
+        print(banner)
     print()
     print(f"generator: {generator_model}   judge: {judge_model}")
     print(f"fixtures: {len(fixtures)}   calls: {len(calls)}   judgments: {len(judgments)}")
@@ -1284,4 +1311,4 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(exit_status(main()))

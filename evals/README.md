@@ -142,6 +142,10 @@ Each run:
    budget, and `judge_retries_total`).
 6. Prints a summary.
 
+It exits with status 1 if any comparison ended as a judge failure, after the
+results file is written and the summary printed. Pairs skipped for a generation
+failure do not change the exit status.
+
 ### `--runs N`
 
 Repeats every fixture `N` times (default 1), since explanations and judge
@@ -245,7 +249,9 @@ branch and inputs:
 **Download results:** open the run page and use the Artifacts section
 (`eval-results`, kept 90 days), or run
 `gh run download <run-id> -n eval-results`. The run page also shows a short
-summary parsed from the results JSON.
+summary parsed from the results JSON. A run with judge failures ends as a failed
+job, with the count in the first line of that summary. Its results file is
+uploaded all the same.
 
 CI latency numbers are not comparable with local runs. Hosted runners differ
 in CPU and network path, so compare latency only between CI runs.
@@ -386,6 +392,9 @@ Unless it was run with `--no-judge`, the file also has:
 | `generation` | `failures` out of `calls` that gave no explanation. |
 | `retrieval` | `failures` out of the RAG-on `calls` in which retrieval failed, so that the traceback was all the model had. |
 
+Like `evals/run.py`, it exits with status 1 if there were judge failures, once
+the results file is written.
+
 The printed summary has the same counts, after a line per fixture with how many
 frames were mapped and how many recorded lines have drifted. It is laid out like
 the synthetic one (see [Reading the summary](#reading-the-summary)).
@@ -409,10 +418,16 @@ these inputs:
 | `generator_model` | empty (default `gpt-6-luna`) | `OPENAI_MODEL` env var. |
 
 The summary is on the run page, and the results file is in the
-`real-world-eval-results` artifact, kept 90 days. With no fixtures, the run
-succeeds and there is no artifact.
+`real-world-eval-results` artifact, kept 90 days. A run with judge failures ends
+as a failed job, with the count above the summary and in an error annotation. Its
+results file is uploaded all the same. With no fixtures, the run succeeds and
+there is no artifact.
 
 ## Reading the summary
+
+If the first line starts with `JUDGE FAILURES`, that many comparisons have no
+verdict and the run is incomplete, whatever the counts below it say. The process
+also exits with status 1.
 
 Read the win counts **per group**, not just the aggregate. The aggregate
 hides which class of error RAG actually helps with. Fixtures split into two
