@@ -10,6 +10,7 @@ import os
 import random
 import subprocess
 import sys
+import tempfile
 import traceback
 import unittest
 from pathlib import Path
@@ -18,6 +19,8 @@ from unittest.mock import patch
 from django.test import override_settings
 
 from evals.real_world import index as index_module
+from evals.real_world import rejudge
+from evals.real_world import run as run_module
 from evals.real_world.frames import (
     check_lines,
     describe_frames,
@@ -27,6 +30,7 @@ from evals.real_world.frames import (
 from evals.real_world.index import IndexBuildError, get_index, index_settings
 from evals.real_world.loader import RealWorldFixture, diff_lines
 from evals.real_world.replay import build_exception, record_call, recorded_text
+from evals.run import _git_sha, comparison_overlap
 from explain_errors.middleware import ExplainErrorsMiddleware
 from explain_errors.rag.indexer import MAX_CHUNK_CHARS
 from explain_errors.rag.retriever import build_query_text, extract_project_frames
@@ -479,8 +483,8 @@ class IndexTest(ClientTestCase):
         self.client.embeddings.create.side_effect = None
 
 
-class RunTest(ReplayTestCase):
-    """The entry point, in a process of its own: it sets up Django itself."""
+class RunTestCase(ReplayTestCase):
+    """Runs the entry point, in a process of its own: it sets up Django itself."""
 
     def setUp(self):
         super().setUp()
@@ -507,6 +511,7 @@ class RunTest(ReplayTestCase):
         env = {
             **os.environ,
             "GIT_CONFIG_GLOBAL": str(self.gitconfig),
+            "OPENAI_API_KEY": "test-key",
             "EVAL_JUDGE_API_KEY": JUDGE_KEY,
             "EVAL_JUDGE_MODEL": "judge-test-model",
             "DJANGO_SETTINGS_MODULE": None,
@@ -521,6 +526,10 @@ class RunTest(ReplayTestCase):
     def results(self):
         return list((self.tmp / "results").glob("*"))
 
+    def judge_prompts(self):
+        """What the judge was sent in the last run."""
+        return json.loads((self.tmp / "judge_prompts.json").read_text(encoding="utf-8"))
+
     def run_and_load(self, *options, **variables):
         """The results file and the output of a run that succeeds."""
         result = self.run_main(*options, **variables)
@@ -529,6 +538,9 @@ class RunTest(ReplayTestCase):
         [path] = self.results()
         self.assertRegex(path.name, r"^real-world-\d{8}T\d{6}Z\.json$")
         return json.loads(path.read_text(encoding="utf-8")), result.stdout
+
+
+class RunTest(RunTestCase):
 
     def test_no_fixtures(self):
         # Nor any judge to ask.
@@ -573,7 +585,7 @@ class RunTest(ReplayTestCase):
             "fixture_set", "timestamp", "git_sha", "generator_model", "embedding_model", "runs",
             "fixtures", "calls",
         })
-        self.assertEqual(json.loads((self.tmp / "judge_prompts.json").read_text()), [])
+        self.assertEqual(self.judge_prompts(), [])
         self.assertIn("Generation failures: 0 of 4 calls. Nothing was judged.", output)
 
     @requires_sqlite_vec
@@ -635,7 +647,7 @@ class RunTest(ReplayTestCase):
         self.assertNotIn("JUDGE FAILURES", output)
 
         # No line of the fix, short ones included, reaches the judge.
-        prompts = json.loads((self.tmp / "judge_prompts.json").read_text(encoding="utf-8"))
+        prompts = self.judge_prompts()
         self.assertEqual(len(prompts), 4)
         added, _ = diff_lines(FIX_DIFF)
         self.assertEqual(
@@ -713,6 +725,263 @@ class RunTest(ReplayTestCase):
                 result = self.run_main(*options)
                 self.assertEqual(result.returncode, 2)
                 self.assertIn(message, result.stderr)
+
+
+@requires_sqlite_vec
+class RejudgeTestCase(RunTestCase):
+    """Runs --rejudge on a file that a run of the harness wrote."""
+
+    def setUp(self):
+        super().setUp()
+        self.write_fixture()
+        self.write_fixture(
+            name="acme_other_file", fix_in_traceback=False,
+            expected_fix_locations=["src/shop/models.py:Order"],
+        )
+        self.saved_path = self.tmp / "downloaded" / "saved.json"
+        self.saved_path.parent.mkdir()
+
+    def save_run(self, *options, **variables):
+        """Two runs of both fixtures, so four pairs. The contents of the file."""
+        result = self.run_main("--runs", "2", "--judge-concurrency", "1", *options, **variables)
+        [path] = self.results()
+        path.rename(self.saved_path)
+        self.assertNotEqual(json.loads((self.tmp / "other_clients.json").read_text()), 0, result.stderr)
+        return json.loads(self.saved_path.read_text(encoding="utf-8"))
+
+    def save(self, results):
+        self.saved_path.write_text(json.dumps(results, indent=2), encoding="utf-8")
+
+    def rejudge(self, *options, status=0, **variables):
+        """The new results file and the output, without a key for the generator."""
+        before = self.saved_path.read_bytes()
+        result = self.run_main(
+            "--rejudge", str(self.saved_path), "--judge-concurrency", "1", *options,
+            **{"OPENAI_API_KEY": None, **variables},
+        )
+        self.assertEqual(result.returncode, status, result.stdout + result.stderr)
+        self.assertEqual(self.saved_path.read_bytes(), before)
+        self.assertEqual(json.loads((self.tmp / "other_clients.json").read_text()), 0)
+        [path] = self.results()
+        self.assertRegex(path.name, r"^real-world-\d{8}T\d{6}Z\.json$")
+        return json.loads(path.read_text(encoding="utf-8")), result.stdout
+
+    def assert_refused(self, message, *options, **variables):
+        result = self.run_main("--rejudge", str(self.saved_path), *options, **variables)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn(message, result.stderr)
+        self.assertEqual(self.judge_prompts(), [])
+        self.assertEqual(self.results(), [])
+
+
+class RejudgeTest(RejudgeTestCase):
+
+    def test_only_the_failures(self):
+        saved = self.save_run("--seed", "7", EVAL_E2E_JUDGE_FAILURES="0,2")
+        self.assertEqual(
+            [j["judge_failure"] for j in saved["judgments"]], [True, False, True, False]
+        )
+        for number, judgment in enumerate(saved["judgments"]):
+            judgment["reasoning"] = f"kept {number} \u2026"
+            judgment["overlap"] = ["overlap", "no_overlap", "no_overlap", "unknown"][number]
+        # The two runs can finish within the same second.
+        saved["timestamp"] = "20260102T030405Z"
+        self.save(saved)
+
+        # A seed that would have drawn other positions.
+        data, output = self.rejudge("--seed", "8")
+
+        self.assertEqual(len(self.judge_prompts()), 2)
+        for old, new in zip(saved["judgments"], data["judgments"]):
+            for key in ("fixture", "group", "run_index", "rag_on_is_a", "overlap"):
+                self.assertEqual(new[key], old[key])
+            if old["judge_failure"]:
+                self.assertIs(new["rejudged"], True)
+                self.assertFalse(new["judge_failure"])
+                self.assertEqual(new["winner_side"], "rag_on" if old["rag_on_is_a"] else "rag_off")
+            else:
+                self.assertEqual(json.dumps(new), json.dumps(old))
+        self.assertEqual(len(data["judgments"]), 4)
+
+        self.assertEqual(
+            {key for key in data if key not in saved or data[key] != saved[key]},
+            {"timestamp", "timing", "tallies", "judgments", "rejudged_from"},
+        )
+        self.assertEqual(data["timing"]["generator_seconds"], 0)
+        self.assertEqual(data["rejudged_from"], {
+            "file": "saved.json", "timestamp": saved["timestamp"], "git_sha": _git_sha(),
+            "mode": "failures", "rejudged": 2,
+        })
+        on_wins = sum(j["rag_on_is_a"] for j in saved["judgments"])
+        self.assertEqual(
+            data["tallies"]["wins_by_group"]["overall"],
+            {"rag_on": on_wins, "rag_off": 4 - on_wins, "tie": 0},
+        )
+        self.assertEqual(data["tallies"]["judge_failures"], 0)
+        self.assertEqual(data["tallies"]["overlap_split"]["unknown"], 1)
+        self.assertEqual(data["tallies"]["generation"], saved["tallies"]["generation"])
+        self.assertIn(f"Judged 2 of the 4 pairs in {self.saved_path}", output)
+        self.assertNotIn("JUDGE FAILURES", output)
+
+    def test_a_pair_that_fails_again(self):
+        self.save_run(EVAL_E2E_JUDGE_FAILURES="0,2")
+        data, output = self.rejudge(status=1, EVAL_E2E_JUDGE_FAILURES="1")
+        self.assertEqual(
+            [j["judge_failure"] for j in data["judgments"]], [False, False, True, False]
+        )
+        self.assertIn("JUDGE FAILURES: 1 of 4 comparisons", output)
+
+    def test_all_with_another_judge(self):
+        saved = self.save_run("--seed", "7")
+        # As if one call had given no explanation.
+        [call] = [
+            c for c in saved["calls"]
+            if (c["fixture"], c["run_index"], c["rag_enabled"]) == ("acme_no_orders", 1, True)
+        ]
+        call.update(explanation=None, generation_failed=True)
+        skipped = {
+            "fixture": "acme_no_orders", "group": "fix_in_traceback", "run_index": 1,
+            "rag_on_is_a": True, "judge_failure": False, "judgment_skipped": True,
+            "generation_failed_sides": ["rag_on"], "retries": 0, "overlap": "overlap",
+        }
+        saved["judgments"][1] = skipped
+        self.save(saved)
+
+        data, _ = self.rejudge("--rejudge-all", EVAL_JUDGE_MODEL="another-judge")
+
+        self.assertEqual(len(self.judge_prompts()), 3)
+        self.assertEqual(data["judge_model"], "another-judge")
+        self.assertEqual(data["judgments"][1], skipped)
+        self.assertEqual(
+            [j.get("rejudged", False) for j in data["judgments"]], [True, False, True, True]
+        )
+        self.assertEqual(
+            [j["rag_on_is_a"] for j in data["judgments"]],
+            [j["rag_on_is_a"] for j in saved["judgments"]],
+        )
+        self.assertEqual(data["seed"], 7)
+        self.assertEqual(data["rejudged_from"]["mode"], "all")
+        self.assertEqual(data["rejudged_from"]["rejudged"], 3)
+
+    def test_a_file_without_judgments(self):
+        saved = self.save_run("--no-judge", EVAL_JUDGE_API_KEY=None, EVAL_JUDGE_MODEL=None)
+        self.assertNotIn("judgments", saved)
+        saved["calls"][0].update(explanation=None, generation_failed=True)
+        # As if it had been explained on another machine.
+        text = json.dumps(saved).replace(str(self.checkouts_dir), "/elsewhere/checkouts")
+        self.assertIn("/elsewhere/checkouts", text)
+        self.save(json.loads(text))
+
+        data, _ = self.rejudge("--seed", "7")
+
+        self.assertEqual(len(self.judge_prompts()), 3)
+        rng = random.Random(7)
+        self.assertEqual(
+            [j["rag_on_is_a"] for j in data["judgments"]], [rng.random() < 0.5 for _ in range(4)]
+        )
+        self.assertEqual(data["seed"], 7)
+        self.assertEqual(data["judge_model"], "judge-test-model")
+        self.assertEqual(data["judgments"][0]["generation_failed_sides"], ["rag_off"])
+        self.assertNotIn("rejudged", data["judgments"][0])
+        self.assertEqual(data["rejudged_from"]["rejudged"], 3)
+        self.assertEqual(set(data["judge_sources"]), set(saved["fixtures"]))
+        self.assertEqual(data["calls"], json.loads(text)["calls"])
+
+        # The same as when the machine that explained it had judged it too.
+        for path in self.results():
+            path.unlink()
+        here = self.save_run("--seed", "7")
+        self.assertEqual(
+            [j["overlap"] for j in data["judgments"]], [j["overlap"] for j in here["judgments"]]
+        )
+        self.assertIn("overlap", [j["overlap"] for j in data["judgments"]])
+
+    def test_nothing_to_judge(self):
+        self.save_run()
+        result = self.run_main("--rejudge", str(self.saved_path))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Nothing to do", result.stdout)
+        self.assertEqual(self.judge_prompts(), [])
+        self.assertEqual(self.results(), [])
+
+
+class RejudgeRefusedTest(RejudgeTestCase):
+
+    def test_what_stops_it(self):
+        saved = self.save_run(EVAL_E2E_JUDGE_FAILURES="0")
+        self.assert_refused(
+            "judged by judge-test-model, but EVAL_JUDGE_MODEL is another-judge",
+            EVAL_JUDGE_MODEL="another-judge",
+        )
+        self.assert_refused("EVAL_JUDGE_API_KEY is not set", EVAL_JUDGE_API_KEY=None)
+
+        def changed(change):
+            results = json.loads(json.dumps(saved))
+            change(results)
+            self.save(results)
+
+        # The fixture whose pairs all have verdicts counts too.
+        changed(lambda results: results["judge_sources"]["acme_other_file"].update(sha256="0"))
+        self.assert_refused("acme_other_file: the source for the judge is not what it was")
+        self.assert_refused("the source for the judge is not what it was", "--rejudge-all")
+        changed(lambda results: results["fixtures"]["acme_no_orders"].update(commit="f" * 40))
+        self.assert_refused(f"acme_no_orders: explained at commit {'f' * 40}, but")
+        changed(lambda results: results["fixtures"].update(gone={"commit": self.sha}))
+        self.assert_refused("gone: there is no such fixture any more")
+        changed(lambda results: results.pop("fixture_set"))
+        self.assert_refused("is not a results file of the real-world fixtures")
+        self.saved_path.write_text("{", encoding="utf-8")
+        self.assert_refused("cannot read")
+        self.saved_path.unlink()
+        self.assert_refused("cannot read")
+
+    def test_options(self):
+        rejudge = ("--rejudge", str(self.saved_path))
+        for options, message in (
+            ((*rejudge, "--runs", "1"), "--rejudge cannot be combined with --runs"),
+            ((*rejudge, "--fixture", "acme_no_orders"), "cannot be combined with --fixture"),
+            ((*rejudge, "--no-judge"), "cannot be combined with --no-judge"),
+            ((*rejudge, "--allow-index-cost"), "cannot be combined with --allow-index-cost"),
+            (("--rejudge-all",), "--rejudge-all needs --rejudge"),
+        ):
+            with self.subTest(options):
+                result = self.run_main(*options)
+                self.assertEqual(result.returncode, 2)
+                self.assertIn(message, result.stderr)
+
+
+class RejudgePartsTest(unittest.TestCase):
+
+    CHECKOUT = Path("/here/checkouts") / f"shop-{'a' * 40}"
+
+    def call(self, *paths):
+        candidates = [{"file_path": path, "start_line": 1, "returned": True} for path in paths]
+        return {"fixture": "f", "retrieval": {"top_k": 4, "candidates": candidates}}
+
+    def test_retrieved_paths_of_another_machine(self):
+        call = self.call(f"/there/x/{self.CHECKOUT.name}/src/shop/views.py")
+        moved = rejudge.relocate_retrieval(call, self.CHECKOUT)
+        self.assertEqual(moved, self.call(str(self.CHECKOUT / "src/shop/views.py")))
+        self.assertEqual(rejudge.relocate_retrieval(moved, self.CHECKOUT), moved)
+
+    def test_a_path_that_cannot_be_matched_makes_the_overlap_unknown(self):
+        known = str(self.CHECKOUT / "src/shop/views.py")
+        for path in ("/there/shop/src/shop/views.py", f"/there/shop-{'b' * 40}/src/shop/views.py"):
+            with self.subTest(path):
+                moved = rejudge.relocate_retrieval(self.call(known, path), self.CHECKOUT)
+                self.assertIsNone(moved["retrieval"])
+                self.assertEqual(comparison_overlap(moved["retrieval"], []), "unknown")
+
+    def test_a_call_without_retrieval(self):
+        for call in ({"fixture": "f"}, {"fixture": "f", "retrieval": None}):
+            self.assertEqual(rejudge.relocate_retrieval(call, self.CHECKOUT), call)
+
+    def test_a_new_file_never_replaces_one(self):
+        """Not even the file that is judged again, within the same second."""
+        with tempfile.TemporaryDirectory() as tmp:
+            first = run_module._new_timestamp(Path(tmp))
+            run_module._results_path(Path(tmp), first).touch()
+            self.assertGreater(run_module._new_timestamp(Path(tmp)), first)
 
 
 if __name__ == "__main__":

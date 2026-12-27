@@ -362,6 +362,8 @@ The project's code is never run. With no fixtures, it says so and exits.
 - `--no-judge`: only explain. No judge credentials are needed.
 - `--seed N`, `--judge-concurrency N`: as for `evals/run.py` (see
   [Running it](#running-it)).
+- `--rejudge PATH`, `--rejudge-all`: explain nothing and judge a saved results
+  file again (see [Judging a saved file again](#judging-a-saved-file-again)).
 
 It uses the generator's and the judge's environment variables above, and needs
 the `[rag]` extra and git. Indexes are cached, so a second run embeds only its queries.
@@ -382,6 +384,7 @@ Unless it was run with `--no-judge`, the file also has:
 | `judge_model`, `seed`, `timing`, `judge_sources` | As in the synthetic results file. |
 | `judgments` | One per pair of calls, as in the synthetic file, `overlap` included. `group` is `fix_in_traceback` or `fix_outside_traceback`. |
 | `tallies` | The counts below. |
+| `rejudged_from` | Only in a file that `--rejudge` wrote. See [Judging a saved file again](#judging-a-saved-file-again). |
 
 | Field of `tallies` | Meaning |
 |---|---|
@@ -416,12 +419,68 @@ these inputs:
 | `seed` | empty (unseeded) | `--seed`, passed only when set. Must be an integer. |
 | `judge_concurrency` | empty (the harness default, 8) | `--judge-concurrency`, passed only when set. Must be a positive integer. |
 | `generator_model` | empty (default `gpt-6-luna`) | `OPENAI_MODEL` env var. |
+| `rejudge_run_id` | empty (a new run) | `--rejudge`, on the results file of that run of this workflow. The number in the run page's URL. `runs`, `fixture` and `generator_model` are ignored then. |
+| `rejudge_all` | `false` | `--rejudge-all`. Needs `rejudge_run_id`. |
 
 The summary is on the run page, and the results file is in the
 `real-world-eval-results` artifact, kept 90 days. A run with judge failures ends
 as a failed job, with the count above the summary and in an error annotation. Its
-results file is uploaded all the same. With no fixtures, the run succeeds and
-there is no artifact.
+results file is uploaded all the same, so its run ID can be given as
+`rejudge_run_id`. With no fixtures, or nothing to judge again, the run succeeds
+and there is no artifact.
+
+### Judging a saved file again
+
+```bash
+export EVAL_JUDGE_API_KEY=...
+export EVAL_JUDGE_BASE_URL=https://openrouter.ai/api/v1
+export EVAL_JUDGE_MODEL=anthropic/claude-...
+python evals/real_world/run.py --rejudge evals/results/real-world-20261225T044757Z.json
+```
+
+This judges the explanations that are already in a results file, for example
+after a run that lost comparisons to judge failures. It explains nothing and
+builds no index, so it needs neither `OPENAI_API_KEY` nor the `[rag]` extra, and
+only the judge is paid for.
+
+- By default it judges the pairs whose judgment is a judge failure, and the pairs
+  that have none because the file was made with `--no-judge`. Every other judgment
+  is kept as it is.
+- With `--rejudge-all` it judges every pair that has two explanations.
+- A pair keeps its recorded A/B position. Only a pair that has none draws one,
+  from `--seed`.
+- `--runs`, `--fixture`, `--no-judge` and `--allow-index-cost` cannot be used
+  with it.
+
+It stops before anything is paid for if the new judgments would not be comparable
+with the ones in the file:
+
+- a fixture is gone, or is at another commit than the one it was explained at;
+- the source for the judge, which is built again from that commit, does not have
+  the `sha256` in the file's `judge_sources`;
+- `EVAL_JUDGE_MODEL` is not the file's `judge_model`. With `--rejudge-all` it may
+  be another model, which is then recorded.
+
+It does not notice a change to the judge prompt or to a fixture's expected cause.
+Compare the two git SHAs in the new file if that matters.
+
+The result is a new `real-world-<timestamp>.json`. The file it started from is
+never changed, and if there is no pair to judge no file is written. What the
+generator produced is carried over (`calls`, `fixtures`, `git_sha`,
+`generator_model`, `embedding_model` and `runs`), and so are `judge_sources` and
+`seed` if the file has them. The tallies are counted again over all judgments.
+`timing` is that of the judging alone, with 0 for `generator_seconds`. New fields:
+
+- Each new judgment has `rejudged: true`.
+- `rejudged_from`: the `file` it started from and that file's `timestamp`; the
+  `git_sha` of the code that judged again; the `mode`, `failures` or `all`; and
+  `rejudged`, how many pairs the judge was asked about.
+
+A new judgment keeps the `overlap` recorded for its pair. Where there is none, it
+is worked out from the recorded retrieval. The paths in there are those of the
+machine that explained the fixture, so they are matched from the checkout's
+directory on, whose name has the commit in it. If a path cannot be matched, the
+overlap is `unknown`.
 
 ## Reading the summary
 

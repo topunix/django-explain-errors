@@ -731,7 +731,13 @@ def tag_overlap(judgments, calls, segments_by_fixture):
 
 
 def judge_all(
-    fixtures, calls, exceptions_by_fixture, concurrency=1, seed=None, source_texts=None
+    fixtures,
+    calls,
+    exceptions_by_fixture,
+    concurrency=1,
+    seed=None,
+    source_texts=None,
+    positions=None,
 ):
     """Pair up each fixture+run's RAG-off and RAG-on calls and judge them.
     Returns the list of judgment records, in fixture-then-run order whatever
@@ -745,6 +751,9 @@ def judge_all(
 
     `source_texts` ({fixture_name: source_text}) is used as given when
     passed; otherwise it is built here with `build_judge_sources`.
+
+    `positions` ({(fixture_name, run_index): rag_on_is_a}) holds the positions
+    that are already settled. Nothing is drawn for those.
     """
     from evals.judge import compare, get_judge_client, get_judge_model
 
@@ -764,6 +773,9 @@ def judge_all(
             {c["run_index"] for c in calls if c["fixture"] == fixture.name}
         )
         for run_index in run_indices:
+            rag_on_is_a = (positions or {}).get((fixture.name, run_index))
+            if rag_on_is_a is None:
+                rag_on_is_a = rng.random() < 0.5
             jobs.append(
                 {
                     "fixture": fixture,
@@ -771,7 +783,7 @@ def judge_all(
                     "source_text": source_text,
                     "off_call": calls_by_key[(fixture.name, False, run_index)],
                     "on_call": calls_by_key[(fixture.name, True, run_index)],
-                    "rag_on_is_a": rng.random() < 0.5,
+                    "rag_on_is_a": rag_on_is_a,
                 }
             )
 

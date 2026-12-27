@@ -172,14 +172,15 @@ def _check_no_fix_lines(fixture, segments):
         )
 
 
-def judge_calls(fixtures, calls, segments_by_fixture, concurrency, seed):
+def judge_calls(fixtures, calls, segments_by_fixture, concurrency, seed, positions=None):
     """Compare the two explanations of each pair in `calls`. Returns the source
     text the judge was shown, by fixture, and the judgments, tagged by overlap.
+    `positions` are as for judge_all().
     """
     source_texts = _source_texts_from_segments(segments_by_fixture)
     judgments = judge_all(
         [judge_fixture(fixture) for fixture in fixtures], calls, {},
-        concurrency=concurrency, seed=seed, source_texts=source_texts,
+        concurrency=concurrency, seed=seed, source_texts=source_texts, positions=positions,
     )
     return source_texts, tag_overlap(judgments, calls, segments_by_fixture)
 

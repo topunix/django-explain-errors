@@ -23,14 +23,36 @@ on:
         description: "Generator model (OPENAI_MODEL). Empty uses the default, gpt-6-luna."
         type: string
         default: ""
+      rejudge_run_id:
+        description: "ID of a Real-world evals run (digits) whose pairs without a verdict to judge again (harness --rejudge). Nothing is explained: runs, fixture and generator_model are ignored then. Empty makes a new run."
+        type: string
+        default: ""
+      rejudge_all:
+        description: "With rejudge_run_id, judge every pair again (harness --rejudge-all)"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
+  actions: read  # to download another run's artifact
 
 jobs:
   real-world-evals:
     runs-on: ubuntu-24.04
     steps:
+      - name: Check the rejudge inputs
+        env:
+          REJUDGE_RUN_ID: ${{ inputs.rejudge_run_id }}
+          REJUDGE_ALL: ${{ inputs.rejudge_all }}
+        run: |
+          if [ -n "$REJUDGE_RUN_ID" ] && ! [[ "$REJUDGE_RUN_ID" =~ ^[0-9]+$ ]]; then
+            echo "::error::rejudge_run_id must be digits only, got '$REJUDGE_RUN_ID'"
+            exit 1
+          fi
+          if [ -z "$REJUDGE_RUN_ID" ] && [ "$REJUDGE_ALL" = "true" ]; then
+            echo "::error::rejudge_all needs a rejudge_run_id"
+            exit 1
+          fi
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
@@ -43,6 +65,14 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -e ".[rag]"
+      - name: Download the results to judge again
+        if: inputs.rejudge_run_id != ''
+        uses: actions/download-artifact@v8
+        with:
+          name: real-world-eval-results
+          run-id: ${{ inputs.rejudge_run_id }}
+          github-token: ${{ github.token }}
+          path: rejudge-source  # not evals/results, which is uploaded below
       # Fetches the source of other projects into evals/real_world/checkouts/. It
       # is data: no step may install, import or run anything from there.
       - name: Run real-world harness
@@ -52,6 +82,8 @@ jobs:
           FIXTURE: ${{ inputs.fixture }}
           SEED: ${{ inputs.seed }}
           JUDGE_CONCURRENCY: ${{ inputs.judge_concurrency }}
+          REJUDGE_RUN_ID: ${{ inputs.rejudge_run_id }}
+          REJUDGE_ALL: ${{ inputs.rejudge_all }}
           OPENAI_MODEL: ${{ inputs.generator_model }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           EVAL_JUDGE_API_KEY: ${{ secrets.EVAL_JUDGE_API_KEY }}
@@ -61,13 +93,25 @@ jobs:
           OPENAI_API_KEY=$(printf '%s' "$OPENAI_API_KEY" | tr -cd 'A-Za-z0-9_-')
           EVAL_JUDGE_API_KEY=$(printf '%s' "$EVAL_JUDGE_API_KEY" | tr -cd 'A-Za-z0-9_-')
           export OPENAI_API_KEY EVAL_JUDGE_API_KEY
-          if ! [[ "$RUNS" =~ ^[0-9]+$ ]] || [ "$RUNS" -lt 1 ]; then
-            echo "::error::runs must be a positive integer, got '$RUNS'"
-            exit 1
-          fi
-          args=(--runs "$RUNS")
-          if [ -n "$FIXTURE" ]; then
-            args+=(--fixture "$FIXTURE")
+          if [ -n "$REJUDGE_RUN_ID" ]; then
+            files=(rejudge-source/*.json)
+            if [ "${#files[@]}" -ne 1 ] || [ ! -f "${files[0]}" ]; then
+              echo "::error::expected one results file in the artifact, got: ${files[*]}"
+              exit 1
+            fi
+            args=(--rejudge "${files[0]}")
+            if [ "$REJUDGE_ALL" = "true" ]; then
+              args+=(--rejudge-all)
+            fi
+          else
+            if ! [[ "$RUNS" =~ ^[0-9]+$ ]] || [ "$RUNS" -lt 1 ]; then
+              echo "::error::runs must be a positive integer, got '$RUNS'"
+              exit 1
+            fi
+            args=(--runs "$RUNS")
+            if [ -n "$FIXTURE" ]; then
+              args+=(--fixture "$FIXTURE")
+            fi
           fi
           if [ -n "$SEED" ]; then
             if ! [[ "$SEED" =~ ^-?[0-9]+$ ]]; then
@@ -105,5 +149,5 @@ jobs:
         with:
           name: real-world-eval-results
           path: evals/results/real-world-*.json
-          if-no-files-found: ignore  # there is none without fixtures
+          if-no-files-found: ignore  # there is none without fixtures, or anything to judge again
           retention-days: 90

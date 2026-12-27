@@ -6,7 +6,8 @@ Runs evals/real_world/run.py as a script, down to its exit status, on the
 fixtures in DIR/fixtures, with the OpenAI client mocked, that of the judge too. In
 a process of its own, because main() configures Django's settings and the test
 suite's process already has some. The prompts that the judge was sent are written
-to DIR/judge_prompts.json.
+to DIR/judge_prompts.json, and to DIR/other_clients.json how many clients were made
+for anything but the judge.
 
 EVAL_E2E_JUDGE_FAILURES="0,2" makes the judge's first and third replies ones that
 cannot be parsed.
@@ -74,13 +75,17 @@ def judge_client(failures):
 def main():
     tmp = Path(sys.argv.pop(1))
     checkouts_dir = tmp / "checkouts"
-    os.environ["OPENAI_API_KEY"] = "test-key"
     os.environ.pop("OPENAI_MODEL", None)
     failures = os.environ.get("EVAL_E2E_JUDGE_FAILURES")
     judge = judge_client({int(number) for number in failures.split(",")} if failures else ())
 
+    other_clients = []
+
     def make_client(**kwargs):
-        return judge if kwargs.get("api_key") == JUDGE_KEY else fake_client()
+        if kwargs.get("api_key") == JUDGE_KEY:
+            return judge
+        other_clients.append(fake_client())
+        return other_clients[-1]
 
     status = None
     with patch("openai.OpenAI", side_effect=make_client), \
@@ -96,6 +101,7 @@ def main():
         for call in judge.chat.completions.create.call_args_list
     ]
     (tmp / "judge_prompts.json").write_text(json.dumps(prompts), encoding="utf-8")
+    (tmp / "other_clients.json").write_text(json.dumps(len(other_clients)), encoding="utf-8")
     for name, module in list(sys.modules.items()):
         if (getattr(module, "__file__", None) or "").startswith(str(checkouts_dir)):
             sys.exit(f"{name} was imported from the checkout")

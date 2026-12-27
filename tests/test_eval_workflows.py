@@ -94,6 +94,7 @@ class RealWorldStepTest(StepTestCase):
     INPUTS = {
         "RUNS": "3", "FIXTURE": "", "SEED": "", "JUDGE_CONCURRENCY": "",
         "OPENAI_API_KEY": "", "EVAL_JUDGE_API_KEY": "",
+        "REJUDGE_RUN_ID": "", "REJUDGE_ALL": "false",
     }
 
     def run_step(self, *output, status=0, **inputs):
@@ -150,9 +151,72 @@ class RealWorldStepTest(StepTestCase):
                 self.assertIn("::error::judge_concurrency must be a positive integer", result.stdout)
                 self.assertFalse(self.arguments.exists())
 
+    def test_rejudge(self):
+        source = self.tmp / "rejudge-source"
+        source.mkdir()
+        (source / "saved.json").touch()
+        # The inputs of a new run are ignored, even one that is not valid.
+        inputs = {"REJUDGE_RUN_ID": "123", "RUNS": "x", "FIXTURE": "f", "SEED": "7"}
+        for rejudge_all, option in (("false", ""), ("true", " --rejudge-all")):
+            with self.subTest(rejudge_all):
+                result = self.run_step(**inputs, REJUDGE_ALL=rejudge_all)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual(
+                    self.arguments.read_text(),
+                    "evals/real_world/run.py --rejudge rejudge-source/saved.json"
+                    f"{option} --seed 7\n",
+                )
+        self.arguments.unlink()
+        for change in ((source / "another.json").touch, lambda: shutil.rmtree(source)):
+            change()
+            result = self.run_step(**inputs)
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("::error::expected one results file in the artifact", result.stdout)
+            self.assertFalse(self.arguments.exists())
+
+    def test_the_rejudge_inputs_are_checked_first(self):
+        script = step_script("real-world-evals.yml", "Check the rejudge inputs")
+        for run_id, rejudge_all, error in (
+            ("", "false", None),
+            ("123", "false", None),
+            ("123", "true", None),
+            ("12x", "false", "rejudge_run_id must be digits only"),
+            ("", "true", "rejudge_all needs a rejudge_run_id"),
+        ):
+            with self.subTest(run_id=run_id, rejudge_all=rejudge_all):
+                result = self.run_bash(script, REJUDGE_RUN_ID=run_id, REJUDGE_ALL=rejudge_all)
+                self.assertEqual(result.returncode, 1 if error else 0)
+                self.assertIn(error or "", result.stdout)
+
     def test_the_results_are_uploaded_whatever_the_status(self):
         self.assertTrue(
             step("real-world-evals.yml", "Upload results").startswith("        if: always()\n")
+        )
+
+
+class RejudgeInputsTest(unittest.TestCase):
+
+    def test_the_other_runs_results_are_downloaded(self):
+        before_jobs, jobs = read_workflow("real-world-evals.yml")
+        self.assertIn("\n  actions: read", before_jobs)
+        _, _, declared = before_jobs.partition("\n      rejudge_run_id:\n")
+        self.assertIn("runs, fixture and generator_model are ignored", declared.split("\n")[0])
+        self.assertIn("\n      rejudge_all:\n", declared)
+        self.assertIn("        type: boolean\n        default: false\n", declared)
+
+        download = step("real-world-evals.yml", "Download the results to judge again")
+        for line in (
+            "if: inputs.rejudge_run_id != ''",
+            "uses: actions/download-artifact@v8",
+            "name: real-world-eval-results",
+            "run-id: ${{ inputs.rejudge_run_id }}",
+            "github-token: ${{ github.token }}",
+            "path: rejudge-source ",
+        ):
+            self.assertIn(line, download)
+        # The same artifact as this workflow uploads.
+        self.assertIn(
+            "name: real-world-eval-results\n", step("real-world-evals.yml", "Upload results")
         )
 
 
