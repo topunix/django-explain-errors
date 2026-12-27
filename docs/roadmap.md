@@ -25,7 +25,7 @@ Sequencing below follows from that.
 
 ## Sequenced queue
 
-Sequencing: real-world-fixtures comes first, then retrieval-arms-eval, then
+Sequencing: retrieval-arms-eval comes first, then
 judge-calibration-set. Results scored by the judge before that judge configuration passes
 calibration are provisional: report them as provisional in `evals/README.md`, and apply no
 decision rule and restate no headline result from them. If calibration fails, fix the judge
@@ -54,7 +54,7 @@ relative to the previous baseline.
    - a stale-index case where source is edited after `build_index()`;
    - fixtures where the retrieved chunks do not intersect the judge's source: the
      2026-12-21 run had only 4 of 45 no-overlap comparisons, from two fixtures.
-   Cases from real-world-fixtures are included when available.
+   The real-world set in `evals/real_world/` is available for it.
    Give the judge the retrieved context for every arm, or correct source-derived details
    score as fabrication (ties to the existing judge limitation in `evals/README.md`; see
    PR #112 and the "Judge sources" section of `evals/README.md`).
@@ -315,7 +315,8 @@ relative to the previous baseline.
   two-frame one.
 - **Issue template asking users to paste tracebacks that got bad explanations.** A
   traceback without the project source cannot be retrieved against, and it has no ground
-  truth for the judge. real-world-fixtures gets real-world cases without either problem.
+  truth for the judge. The real-world set in `evals/real_world/` has real-world cases without
+  either problem.
 
 ## Loose ends (not tasks)
 Fold each into whichever branch already touches the relevant file.
