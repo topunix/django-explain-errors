@@ -24,7 +24,7 @@ def load_results(path):
     return results
 
 
-def _pair(record):
+def pair_of(record):
     """What a judgment and the two calls it compares have in common."""
     return record["fixture"], record["run_index"]
 
@@ -33,7 +33,7 @@ def pairs_to_judge(saved, everything):
     """The pairs of calls in `saved` that have no judgment or a failed one, or,
     if `everything`, all but those that were skipped for want of an explanation.
     """
-    judgments = {_pair(judgment): judgment for judgment in saved.get("judgments", [])}
+    judgments = {pair_of(judgment): judgment for judgment in saved.get("judgments", [])}
 
     def is_wanted(pair):
         judgment = judgments.get(pair)
@@ -41,12 +41,12 @@ def pairs_to_judge(saved, everything):
             return True
         return not judgment.get("judgment_skipped") and (everything or judgment["judge_failure"])
 
-    return {pair for pair in map(_pair, saved["calls"]) if is_wanted(pair)}
+    return {pair for pair in map(pair_of, saved["calls"]) if is_wanted(pair)}
 
 
 def recorded_positions(saved):
     """{pair: whether RAG-on was explanation A} for the pairs that have a judgment."""
-    return {_pair(judgment): judgment["rag_on_is_a"] for judgment in saved.get("judgments", [])}
+    return {pair_of(judgment): judgment["rag_on_is_a"] for judgment in saved.get("judgments", [])}
 
 
 def recorded_fixtures(saved, fixtures):
@@ -118,11 +118,12 @@ def merge_judgments(saved, judgments):
     """The judgments in `saved`, unchanged and in their order, with those of
     `judgments` in place of the ones for the same pairs.
     """
-    merged = {_pair(judgment): judgment for judgment in saved.get("judgments", [])}
+    merged = {pair_of(judgment): judgment for judgment in saved.get("judgments", [])}
     for judgment in judgments:
+        pair = pair_of(judgment)
         # What the generator retrieved and what the judge is shown are the same.
-        overlap = merged.get(_pair(judgment), {}).get("overlap", judgment["overlap"])
-        merged[_pair(judgment)] = {**judgment, "overlap": overlap}
+        overlap = merged.get(pair, {}).get("overlap", judgment["overlap"])
+        merged[pair] = {**judgment, "overlap": overlap}
         if not judgment.get("judgment_skipped"):
-            merged[_pair(judgment)]["rejudged"] = True
+            merged[pair]["rejudged"] = True
     return list(merged.values())

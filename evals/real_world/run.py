@@ -51,6 +51,7 @@ from evals.real_world.rejudge import (  # noqa: E402
     check_judge_sources,
     load_results,
     merge_judgments,
+    pair_of,
     pairs_to_judge,
     recorded_fixtures,
     recorded_positions,
@@ -100,6 +101,14 @@ def prepare(fixture, checkouts_dir):
     for line in describe_frames(mapped, checks):
         print(f"{fixture.name}: {line}")
     return Prepared(fixture, checkout, mapped, checks)
+
+
+def _segments(prepared):
+    """What the judge is shown of each fixture's source, by fixture name."""
+    return {
+        fixture.name: judge_segments(fixture, checkout, mapped)
+        for fixture, checkout, mapped, _ in prepared
+    }
 
 
 def replay(middleware, prepared, index, runs):
@@ -195,15 +204,14 @@ def _parse_args(argv):
         if args.rejudge_all:
             parser.error("--rejudge-all needs --rejudge")
     else:
-        given = {
-            "--runs": args.runs is not None,
-            "--fixture": args.fixture,
-            "--no-judge": not args.judge,
-            "--allow-index-cost": args.allow_index_cost,
-        }
-        if any(given.values()):
-            options = ", ".join(option for option, is_given in given.items() if is_given)
-            parser.error(f"--rejudge cannot be combined with {options}")
+        given = [option for option, is_given in (
+            ("--runs", args.runs is not None),
+            ("--fixture", args.fixture),
+            ("--no-judge", not args.judge),
+            ("--allow-index-cost", args.allow_index_cost),
+        ) if is_given]
+        if given:
+            parser.error(f"--rejudge cannot be combined with {', '.join(given)}")
     if args.runs is None:
         args.runs = 1
     if args.runs < 1:
@@ -287,17 +295,14 @@ def rejudge(args, fixtures, checkouts_dir):
         check_judge_model(saved, judge_model)
 
     prepared = [prepare(fixture, checkouts_dir) for fixture in fixtures]
-    segments = {
-        fixture.name: judge_segments(fixture, checkout, mapped)
-        for fixture, checkout, mapped, _ in prepared
-    }
+    segments = _segments(prepared)
     judge_sources = judge_sources_record(_source_texts_from_segments(segments), segments)
     check_judge_sources(saved, judge_sources)
 
     checkouts = {one.fixture.name: one.checkout for one in prepared}
     calls = [
         relocate_retrieval(call, checkouts[call["fixture"]])
-        for call in saved["calls"] if (call["fixture"], call["run_index"]) in pairs
+        for call in saved["calls"] if pair_of(call) in pairs
     ]
     judged = judge(fixtures, calls, segments, args, 0.0, recorded_positions(saved))
     judgments = merge_judgments(saved, judged["judgments"])
@@ -399,10 +404,7 @@ def main(
     try:
         prepared = [prepare(fixture, checkouts_dir) for fixture in fixtures]
         if args.judge:
-            segments = {
-                fixture.name: judge_segments(fixture, checkout, mapped)
-                for fixture, checkout, mapped, _ in prepared
-            }
+            segments = _segments(prepared)
         indexes = [
             get_index(fixture, checkout, args.allow_index_cost)
             for fixture, checkout, _, _ in prepared

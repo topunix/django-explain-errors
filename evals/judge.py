@@ -326,24 +326,24 @@ def create_with_retry(create, max_attempts, sleep, tokens, caller, output_cap):
             content = _require_content(response, fault_retries + 1, caller, output_cap)
             return content, fault_retries + in_flight_retries, in_flight_retries
         except Exception as exc:
-            if _is_in_flight_budget(exc):
-                if in_flight_retries < IN_FLIGHT_MAX_RETRIES:
-                    sleep(_in_flight_wait_seconds(exc, in_flight_retries))
-                    in_flight_retries += 1
-                    continue
-                final = InFlightBudgetError(
-                    f"{caller} was still over the provider's in-flight budget "
-                    f"after {in_flight_retries} retries: {exc}"
-                )
+            in_flight = _is_in_flight_budget(exc)
+            if in_flight and in_flight_retries < IN_FLIGHT_MAX_RETRIES:
+                wait = _in_flight_wait_seconds(exc, in_flight_retries)
+                in_flight_retries += 1
             elif _is_retryable(exc) and fault_retries + 1 < max_attempts:
-                sleep(_backoff_seconds(fault_retries))
+                wait = _backoff_seconds(fault_retries)
                 fault_retries += 1
-                continue
             else:
                 final = exc
-            final.retries = fault_retries + in_flight_retries
-            final.in_flight_retries = in_flight_retries
-            raise final
+                if in_flight:
+                    final = InFlightBudgetError(
+                        f"{caller} was still over the provider's in-flight budget "
+                        f"after {in_flight_retries} retries: {exc}"
+                    )
+                final.retries = fault_retries + in_flight_retries
+                final.in_flight_retries = in_flight_retries
+                raise final
+        sleep(wait)
 
 
 def format_source_section(sources):
