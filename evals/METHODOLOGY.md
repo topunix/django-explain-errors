@@ -363,10 +363,10 @@ be credited with what they verify beyond that.
 
 The fixtures in `fixtures.py` are bugs written for the harness. Those in
 `real_world/` are drawn from public projects: a traceback someone posted in an
-issue, and the change that fixed it. There are none yet. `real_world/run.py`
-replays them and has the judge compare the explanations. Results on them are
-provisional, and are reported apart from the synthetic set (see "Judging a
-replay" below).
+issue, and the change that fixed it. `real_world/run.py` replays them and has
+the judge compare the explanations. Results on them are provisional, and are
+reported apart from the synthetic set (see "Judging a replay" below, and
+"Real-world set (provisional)" in README.md).
 
 **The format.** One directory per fixture, `real_world/fixtures/<name>/`, with
 three files: `fixture.json`, `traceback.txt` and `fix.diff`. The fields of

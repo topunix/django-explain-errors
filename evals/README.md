@@ -766,6 +766,94 @@ a wrong chunk ranking high introduces its own kind of error. Whether that
 recurs across more fixtures is exactly what the roadmap's "Retrieval
 anchoring" item would test (see `docs/roadmap.md`).
 
+## Real-world set (provisional)
+
+**Provisional until `judge-calibration-set` passes: the judge is not calibrated.
+No decision rule is applied to these results.** The fixtures are drawn from
+public projects (see "Real-world fixtures" in METHODOLOGY.md). Their results are
+separate from the synthetic set's above: do not add or compare the two.
+
+### The run
+
+| | |
+|---|---|
+| Date | 2026-12-27 |
+| Workflow | Real-world evals (`real-world-evals.yml`), run 52121935166 |
+| Results file | `real-world-20261227T144718Z.json` |
+| Commit | 97331d4 (`main`) |
+| Generator | `gpt-6-luna` |
+| Embedding model | `text-embedding-3-small` |
+| Judge | `anthropic/claude-sonnet-5` |
+| `runs` / seed | 3 / 42 |
+| Fixtures / generator calls | 14 / 84 |
+
+To reproduce it, run the workflow on that commit with `runs` 3 and `seed` 42, or
+locally, with the environment variables under "Replaying real-world fixtures":
+
+```bash
+git checkout 97331d4
+python evals/real_world/run.py --runs 3 --seed 42
+```
+
+A new run will not give the same counts, because generator and judge outputs
+are not deterministic.
+
+There were 2 generation failures, both RAG-on and both an empty reply at the
+1,000-token limit (`nautobot-8025` run index 1, `wagtail-9561` run index 2), and
+0 retrieval failures. Of 42 comparisons, 40 were scored and 2 skipped, with 0
+judge failures.
+
+### Wins
+
+| Group | Scored comparisons | RAG-on wins | RAG-off wins | Ties |
+|---|---|---|---|---|
+| `fix_outside_traceback` | 12 | 10 | 1 | 1 |
+| `fix_in_traceback` | 28 | 15 | 10 | 3 |
+| **Overall** | **40** | **25** | **11** | **4** |
+
+### Wins split by overlap
+
+| Group | Overlap | Comparisons | RAG-on wins | RAG-off wins | Ties |
+|---|---|---|---|---|---|
+| `fix_in_traceback` | overlap | 9 | 7 | 2 | 0 |
+| `fix_in_traceback` | no overlap | 19 | 8 | 8 | 3 |
+| `fix_outside_traceback` | overlap | 6 | 6 | 0 | 0 |
+| `fix_outside_traceback` | no overlap | 6 | 4 | 1 | 1 |
+
+### Yes answers per question
+
+Out of 40 scored comparisons.
+
+| Question | RAG-on yes | RAG-off yes |
+|---|---|---|
+| `identifies_cause` | 30 | 30 |
+| `points_to_fix_location` | 10 | 7 |
+| `fix_would_work` | 34 | 30 |
+| `written_for_learner` | 40 | 40 |
+| `no_fabrication` | 28 | 24 |
+
+### Retrieval
+
+Over the 42 RAG-on calls, how often a file named in the fixture's
+`expected_fix_locations` was:
+
+| Where | Calls |
+|---|---|
+| among the recorded candidates | 24 |
+| among the returned chunks | 9 |
+
+As an observation: the file with the fix was often found by the search and then
+not returned to the model. These are file-level counts, and they do not show why.
+
+### Limits
+
+- The judge is not calibrated.
+- There are only 14 fixtures, each run 3 times, so comparisons of one fixture
+  are not independent.
+- Only 12 scored comparisons have the fix outside the traceback.
+- The judge sometimes calls a name fabricated when it is not in the source it
+  was shown. How often has not been measured.
+
 ## Spot-checking claim statuses
 
 `evals/spotcheck.py` is not a verifier. Claims are English, and nothing
