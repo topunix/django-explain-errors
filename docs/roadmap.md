@@ -33,7 +33,7 @@ prompt, re-calibrate, and re-run them. Then pinned-frame-retrieval as the produc
 the arms eval, then small user-facing items, then docs links. Each run changes one variable
 relative to the previous baseline.
 
-2. **retrieval-arms-eval** (harness work): compare retrieval combinations before building
+1. **retrieval-arms-eval** (harness work): compare retrieval combinations before building
    any of them. Arms:
    - (a) RAG as shipped, the baseline.
    - (b) ast only: pinned frame, no index.
@@ -79,7 +79,7 @@ relative to the previous baseline.
    above.
    Verify: `evals/README.md` records a harness run comparing these arms.
 
-3. **judge-calibration-set** (harness work): measure how often the judge agrees with a
+2. **judge-calibration-set** (harness work): measure how often the judge agrees with a
    human, instead of assuming it.
    `evals/spotcheck.py` covers one failure direction only: claims marked "contradicted"
    that still name real source identifiers, on a filtered sample. It never checks claims
@@ -100,6 +100,16 @@ relative to the previous baseline.
    Use: re-run the agreement check whenever the judge prompt or judge model changes. Report
    the agreement rates in `evals/README.md` next to the results they qualify.
    Verify: `evals/README.md` on `main` reports a judge-human agreement rate.
+
+3. **real-world-fix-validity** (harness work, not started): decide whether and how to check
+   proposed fixes on the real-world set in `evals/real_world/`.
+   It is not a rerun of the synthetic pipeline: that pipeline applies a patch and runs a
+   per-fixture oracle. These projects have no oracle, and fetched source is never
+   installed, imported or run.
+   Candidate method: compare where a proposed patch lands with the real fix's location,
+   using each fixture's `fix.diff` and `expected_fix_locations`.
+   Verify: `evals/METHODOLOGY.md` records the decision, and if a method is adopted,
+   `evals/README.md` reports a run.
 
 4. **pinned-frame-retrieval**: the eval harness showed RAG-on can anchor on an adjacent
    retrieved chunk instead of the one that matters. missing_post_key redirected the fix
