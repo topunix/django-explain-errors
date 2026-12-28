@@ -1,0 +1,222 @@
+#!/usr/bin/env python
+"""Report where each expected fix location landed in the retrieval of the RAG-on
+calls of a saved real-world results file, as markdown.
+
+    python evals/real_world/fix_locations.py PATH
+
+It calls no model. It reads each fixture's source, which is fetched on first use.
+"""
+import argparse
+import sys
+from collections import Counter
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parent.parent.parent
+if str(REPO_ROOT) not in sys.path:  # run as a script
+    sys.path.insert(0, str(REPO_ROOT))
+
+from evals.real_world.fetch import CHECKOUTS_DIR, FetchError, fetch_source  # noqa: E402
+from evals.real_world.judging import fix_location_spans, judge_fixture  # noqa: E402
+from evals.real_world.loader import FIXTURES_DIR, FixtureError, load_fixtures  # noqa: E402
+from evals.real_world.rejudge import (  # noqa: E402
+    RejudgeError,
+    load_results,
+    recorded_fixtures,
+    relocate_retrieval,
+)
+from evals.run import spans_intersect  # noqa: E402
+
+# Where a location landed in a call's retrieval, the best first.
+STATES = ("retrieved", "dropped by dedup", "ranking miss", "recall miss", "no record")
+
+# In the functions that count, `spans` is
+# {fixture: {location: [(path, start_line, end_line), ...]}}, with the paths as
+# the calls' candidates have them.
+
+
+def matching_candidates(call, spans):
+    """The recorded candidates of `call` that are in the file of one of a
+    location's `spans` and have a line of it.
+    """
+    retrieval = call.get("retrieval") or {}
+    return [
+        candidate for candidate in retrieval.get("candidates", [])
+        if any(
+            spans_intersect(
+                (candidate["file_path"], candidate["start_line"], candidate["end_line"]), span
+            )
+            for span in spans
+        )
+    ]
+
+
+def landing_state(call, spans):
+    """The one of STATES for a location with these `spans` in `call`."""
+    if not call.get("retrieval"):
+        return "no record"
+    matches = matching_candidates(call, spans)
+    if any(candidate["returned"] for candidate in matches):
+        return "retrieved"
+    if any(candidate["survived_cut"] for candidate in matches):
+        return "dropped by dedup"
+    return "ranking miss" if matches else "recall miss"
+
+
+def whole_files(spans):
+    """`spans` with each widened to its whole file, to count at file level."""
+    return {
+        fixture: {
+            location: [(path, 1, sys.maxsize) for path, _, _ in of_location]
+            for location, of_location in locations.items()
+        }
+        for fixture, locations in spans.items()
+    }
+
+
+def _rag_on(calls):
+    return [call for call in calls if call["rag_enabled"]]
+
+
+def tally_calls(calls, spans):
+    """{state: RAG-on calls}. A call's state is the best of its locations'."""
+    return Counter(
+        min(
+            (landing_state(call, of_location) for of_location in spans[call["fixture"]].values()),
+            key=STATES.index,
+        )
+        for call in _rag_on(calls)
+    )
+
+
+def tally_pairs(calls, spans):
+    """{state: (RAG-on call, location) pairs}."""
+    return Counter(
+        landing_state(call, of_location)
+        for call in _rag_on(calls)
+        for of_location in spans[call["fixture"]].values()
+    )
+
+
+def tally_locations(calls, spans):
+    """By (fixture, location), in the order of `spans`: its RAG-on "calls",
+    their "states" as {state: calls}, and the "best_rank" that a matching
+    candidate had in any of them, or None.
+    """
+    rows = {}
+    for fixture, locations in spans.items():
+        of_fixture = [call for call in _rag_on(calls) if call["fixture"] == fixture]
+        for location, of_location in locations.items():
+            ranks = [
+                candidate["rank"]
+                for call in of_fixture
+                for candidate in matching_candidates(call, of_location)
+            ]
+            rows[fixture, location] = {
+                "calls": len(of_fixture),
+                "states": Counter(landing_state(call, of_location) for call in of_fixture),
+                "best_rank": min(ranks, default=None),
+            }
+    return rows
+
+
+def recorded_sizes(calls):
+    """The values of top_k that the RAG-on calls recorded, and the numbers of
+    candidates, each sorted and without repeats.
+    """
+    records = [call["retrieval"] for call in _rag_on(calls) if call.get("retrieval")]
+    return (
+        sorted({record["top_k"] for record in records}),
+        sorted({len(record["candidates"]) for record in records}),
+    )
+
+
+def _table(header, rows):
+    lines = [header, ["---"] * len(header), *rows]
+    return [f"| {' | '.join(str(cell) for cell in line)} |" for line in lines]
+
+
+def format_report(calls, spans, groups):
+    """The report as markdown. `groups` is {fixture: group}."""
+    top_ks, sizes = recorded_sizes(calls)
+    top_k = ", ".join(map(str, top_ks)) or "not recorded"
+    candidates = "none"
+    if sizes:
+        candidates = str(sizes[0]) if len(sizes) == 1 else f"{sizes[0]} to {sizes[-1]}"
+    by_level = [
+        (tally_calls(calls, of_level), tally_pairs(calls, of_level))
+        for of_level in (spans, whole_files(spans))
+    ]
+    totals = _table(
+        ["State", "Calls, chunk level", "Pairs, chunk level",
+         "Calls, file level", "Pairs, file level"],
+        [[state, *(tallied[state] for level in by_level for tallied in level)]
+         for state in STATES],
+    )
+    locations = _table(
+        ["Fixture", "Location", "Group", "RAG-on calls", *STATES, "best rank"],
+        [
+            [fixture, location, groups[fixture], row["calls"],
+             *(row["states"][state] for state in STATES),
+             "" if row["best_rank"] is None else row["best_rank"]]
+            for (fixture, location), row in tally_locations(calls, spans).items()
+        ],
+    )
+    return "\n".join([
+        f"top_k: {top_k}. Candidates recorded per call: {candidates}. "
+        '"recall miss" means "not among those recorded candidates".',
+        "",
+        "## Totals",
+        "",
+        "A pair is one RAG-on call and one expected fix location.",
+        "",
+        *totals,
+        "",
+        "## By location, chunk level",
+        "",
+        *locations,
+    ])
+
+
+def load(path, fixtures_dir, checkouts_dir):
+    """What format_report() takes, for the results file at `path`: its RAG-on
+    calls, with the paths of what they retrieved moved into the local checkouts,
+    the spans of the expected fix locations in those, and the groups.
+    """
+    saved = load_results(path)
+    fixtures = recorded_fixtures(saved, load_fixtures(fixtures_dir))
+    checkouts = {
+        fixture.name: fetch_source(fixture.repo_url, fixture.pre_fix_sha, checkouts_dir)
+        for fixture in fixtures
+    }
+    spans = {
+        fixture.name: {
+            location: [
+                (str(checkouts[fixture.name] / file), start, end)
+                for file, start, end in fix_location_spans(location, checkouts[fixture.name])
+            ]
+            for location in fixture.expected_fix_locations
+        }
+        for fixture in fixtures
+    }
+    calls = [
+        relocate_retrieval(call, checkouts[call["fixture"]]) for call in _rag_on(saved["calls"])
+    ]
+    groups = {fixture.name: judge_fixture(fixture).group for fixture in fixtures}
+    return calls, spans, groups
+
+
+def main(argv=None, fixtures_dir=FIXTURES_DIR, checkouts_dir=CHECKOUTS_DIR):
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    parser.add_argument("path", help="a results file of the real-world fixtures")
+    args = parser.parse_args(argv)
+    try:
+        loaded = load(args.path, fixtures_dir, checkouts_dir)
+    except (RejudgeError, FixtureError, FetchError) as exc:
+        sys.exit(str(exc))
+    print(format_report(*loaded))
+
+
+if __name__ == "__main__":
+    main()

@@ -70,7 +70,8 @@ def judge_segments(fixture, checkout, mapped):
     location or a frame can be in a file that is not.
     """
     spans = chain(
-        _fix_location_spans(fixture, checkout), _innermost_frame_span(mapped, checkout)
+        *(fix_location_spans(location, checkout) for location in fixture.expected_fix_locations),
+        _innermost_frame_span(mapped, checkout),
     )
     texts = {span: _source(checkout, *span) for span in spans}
     whole = [span for span, text in texts.items() if len(text) <= MAX_SEGMENT_CHARS]
@@ -83,17 +84,17 @@ def judge_segments(fixture, checkout, mapped):
     return segments
 
 
-def _fix_location_spans(fixture, checkout):
-    """Yield (path, start, end) for each function or class that the expected fix
-    locations name, or for the whole file if one names none.
+def fix_location_spans(location, checkout):
+    """Yield (path, start, end) for each function or class that an expected fix
+    location names, or for the whole file if it names none. The path is relative
+    to the checkout.
     """
-    for location in fixture.expected_fix_locations:
-        path, _, name = location.partition(":")
-        if name:
-            for node in definitions_named(checkout / path, name):
-                yield (path, *_node_lines(node))
-        else:
-            yield path, 1, len(_lines(checkout / path))
+    path, _, name = location.partition(":")
+    if name:
+        for node in definitions_named(checkout / path, name):
+            yield (path, *_node_lines(node))
+    else:
+        yield path, 1, len(_lines(checkout / path))
 
 
 def _innermost_frame_span(mapped, checkout):
