@@ -469,7 +469,8 @@ never changed, and if there is no pair to judge no file is written. What the
 generator produced is carried over (`calls`, `fixtures`, `git_sha`,
 `generator_model`, `embedding_model` and `runs`), and so are `judge_sources` and
 `seed` if the file has them. The tallies are counted again over all judgments.
-`timing` is that of the judging alone, with 0 for `generator_seconds`. New fields:
+`timing` is that of the judging, except `generator_seconds`, which is carried over
+from the file, or is 0 if the file has none. New fields:
 
 - Each new judgment has `rejudged: true`.
 - `rejudged_from`: the `file` it started from and that file's `timestamp`; the
