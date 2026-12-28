@@ -142,15 +142,15 @@ def format_report(calls, spans, groups):
     candidates = "none"
     if sizes:
         candidates = str(sizes[0]) if len(sizes) == 1 else f"{sizes[0]} to {sizes[-1]}"
-    by_level = [
-        (tally_calls(calls, of_level), tally_pairs(calls, of_level))
+    columns = [
+        tally(calls, of_level)
         for of_level in (spans, whole_files(spans))
+        for tally in (tally_calls, tally_pairs)
     ]
     totals = _table(
         ["State", "Calls, chunk level", "Pairs, chunk level",
          "Calls, file level", "Pairs, file level"],
-        [[state, *(tallied[state] for level in by_level for tallied in level)]
-         for state in STATES],
+        [[state, *(column[state] for column in columns)] for state in STATES],
     )
     locations = _table(
         ["Fixture", "Location", "Group", "RAG-on calls", *STATES, "best rank"],
@@ -177,6 +177,19 @@ def format_report(calls, spans, groups):
     ])
 
 
+def _spans_in(fixture, checkout):
+    """{location: [(path, start_line, end_line), ...]} for the expected fix
+    locations of `fixture`, with the paths in `checkout`.
+    """
+    return {
+        location: [
+            (str(checkout / path), start, end)
+            for path, start, end in fix_location_spans(location, checkout)
+        ]
+        for location in fixture.expected_fix_locations
+    }
+
+
 def load(path, fixtures_dir, checkouts_dir):
     """What format_report() takes, for the results file at `path`: its RAG-on
     calls, with the paths of what they retrieved moved into the local checkouts,
@@ -188,16 +201,7 @@ def load(path, fixtures_dir, checkouts_dir):
         fixture.name: fetch_source(fixture.repo_url, fixture.pre_fix_sha, checkouts_dir)
         for fixture in fixtures
     }
-    spans = {
-        fixture.name: {
-            location: [
-                (str(checkouts[fixture.name] / file), start, end)
-                for file, start, end in fix_location_spans(location, checkouts[fixture.name])
-            ]
-            for location in fixture.expected_fix_locations
-        }
-        for fixture in fixtures
-    }
+    spans = {fixture.name: _spans_in(fixture, checkouts[fixture.name]) for fixture in fixtures}
     calls = [
         relocate_retrieval(call, checkouts[call["fixture"]]) for call in _rag_on(saved["calls"])
     ]
