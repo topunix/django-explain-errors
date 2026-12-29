@@ -516,17 +516,31 @@ frames in one method give one pin, but a method and its class give two. The text
 read from the checkout and redacted.
 
 *How the prompt differs from arm a's.* The package builds it, with the same query,
-index, `top_k`, prompt budget and chunk format. The harness only changes the list of
-chunks that the middleware formats: the pins come first, then the retrieved
-chunks in their order, without those that share a file and a line with a pin.
-Three things follow:
+index, `top_k`, prompt budget and chunk format. The harness only changes the source
+section: under its one heading the pins come first, then the retrieved chunks in
+their order, without those that share a file and a line with a pin, whether or not
+that pin fit. The two parts are cut apart from each other, each as the package cuts
+a section:
+
+- The pins have an allowance of their own, 6,000 characters (`PIN_MAX_CHARS` in
+  `real_world/replay.py`), the heading included. The pins that fit are whole, in
+  their order. The one that crosses the limit is cut there, with the package's
+  `...(truncated)...`, and later ones are left out.
+- The retrieved chunks have the room they have in arm `a`: what the traceback leaves
+  of the package's prompt budget. The pins take nothing from it. If none of the
+  chunks shares a line with a pin, their text is the same as in arm `a`. If the
+  traceback leaves them no room, the pins are still there.
+
+So a `c` arm differs from arm `a` by its pins, and by the retrieved chunks that
+overlap with them. With nothing to pin, the prompt is that of arm `a`. Two more
+things follow:
 
 - A pin has no label that tells it from a retrieved chunk.
 - A dropped chunk is not replaced, so there can be fewer retrieved chunks than in
   arm `a`. A dropped chunk can also be larger than the pin: if retrieval returned a
   whole class and one of its methods is pinned, the rest of the class is lost.
-- Pins use up the same budget. A long one, or many, can cut the retrieved chunks
-  short, or later pins.
+  The room of a dropped chunk goes to those after it, so one that arm `a` cuts can
+  be longer here.
 
 If retrieval fails, arm `a` has the traceback alone, as in real use. `c1` and `c2`
 keep their pins, and the call's `retrieval` is `null` all the same.
@@ -636,8 +650,9 @@ prompt it was in:
 - A chunk that lies within a fixed segment is left out, unless that segment is
   cut. A chunk that only overlaps with one is shown whole.
 - The judge is shown only as much of a chunk as the prompt carried. If the prompt
-  budget cut it, it ends with the same marker as a fixed segment that is cut, and
-  not with the package's own note, which no fixed segment has.
+  budget, or the allowance for pins, cut it, it ends with the same marker as a fixed
+  segment that is cut, and not with the package's own note, which no fixed segment
+  has.
 
 There is no leak check for the added chunks at this point. A retrieved one is
 indexed text, and the audit already fails a fixture whose indexed source has a

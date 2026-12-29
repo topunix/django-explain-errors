@@ -19,6 +19,10 @@ entry does not say.
      tallies and a summary of its own, `--rejudge` per comparison, the fix-location
      report by arm with the state "pinned", and the `arms` input of the workflow.
      A run with `--arms a,c1,c2` is still to be made.
+   - 2c. Pins have their own prompt allowance, on the real-world set, harness-side:
+     `PIN_MAX_CHARS` in `evals/real_world/replay.py`. The retrieved chunks keep the
+     room they have in arm (a). In the fix-location report, "pinned" counts only a
+     pin that the prompt carried.
 3. Later PRs: arm (f), then (b), then (d) and (e), and the new synthetic
    fixtures.
 
@@ -71,6 +75,10 @@ Dated 2026-12-28. All are topunix's decisions.
 - The fallback window of a pin is `FRAME_CONTEXT_LINES`, ten lines on each side. It
   does not settle owner decision (b) of pinned-frame-retrieval.
 - Pins survive a retrieval failure: the call keeps them, without retrieved chunks.
+- Pins have their own allowance of 6,000 characters, apart from the retrieved chunks'
+  budget, so that a (c) arm differs from arm (a) by its pins alone. The measured
+  reason: under the shared budget, (c2) left no room for retrieved chunks in about 11
+  of the 14 fixtures, and cut off the pin that holds the fix in 2.
 
 ## Known evidence
 
