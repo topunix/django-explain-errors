@@ -6,11 +6,14 @@ synthetic harness. What the judge sees and does not see is described in
 "Real-world fixtures" in evals/METHODOLOGY.md.
 """
 import ast
-from collections import namedtuple
+from collections import defaultdict, namedtuple
 from itertools import chain
+from operator import itemgetter
 
+from evals.judge import format_source_section
 from evals.real_world.audit import definitions_named, fix_line_finder
 from evals.real_world.frames import innermost_frame
+from evals.real_world.rejudge import pair_of
 from evals.run import (
     JudgeSegment,
     _source_texts_from_segments,
@@ -36,6 +39,9 @@ OVERALL = "overall"
 # 8,000 tokens at most.
 MAX_SEGMENT_CHARS = 8000
 CUT_MARKER = "... (cut here: the rest of this segment is not shown)"
+
+# How the package ends the text of a chunk that did not fit in the prompt whole.
+PACKAGE_CUT_NOTE = "\n...(truncated)..."
 
 # Lines shown on each side of the innermost project frame's line where it is not
 # in a function, such as at the top level of a module.
@@ -173,16 +179,87 @@ def _check_no_fix_lines(fixture, segments):
         )
 
 
-def judge_calls(fixtures, calls, segments_by_fixture, concurrency, seed, positions=None):
+def pair_contexts(calls):
+    """{pair: the chunks in the prompts of its two calls}, by pair_of()."""
+    contexts = defaultdict(list)
+    for call in calls:
+        contexts[pair_of(call)] += call.get("context", [])
+    return dict(contexts)
+
+
+def comparison_source(segments, chunks):
+    """The source text for one comparison: the fixture's `segments` and the
+    `chunks` that either prompt carried, in the order of path and line. Nothing in
+    it depends on which call a chunk is from. Also returns the [path, start, end]
+    of each chunk in it.
+    """
+    fixed = [(_relative_span(segment), segment.content) for segment in segments]
+    whole = [span for span, content in fixed if not content.endswith(CUT_MARKER)]
+    added = [
+        (span, _with_cut_marker(text))
+        for span, text in _distinct(chunks)
+        if not any(span == other or _lies_within(span, other) for other in whole)
+    ]
+    shown = sorted(fixed + added, key=itemgetter(0))
+    text = format_source_section(
+        [(f"{path}:{start}-{end}", content) for (path, start, end), content in shown]
+    )
+    return text, [list(span) for span, _ in added]
+
+
+def _relative_span(segment):
+    """(path, start, end) of a segment, its path relative to the checkout."""
+    [(_, start, end)] = segment.spans
+    return segment.label.rpartition(":")[0], start, end
+
+
+def _distinct(chunks):
+    """The (span, text) of each of `chunks`, once and in order. Of one that was
+    cut in one prompt, only the longest text.
+    """
+    distinct = {
+        ((chunk["path"], chunk["start_line"], chunk["end_line"]), chunk["text"])
+        for chunk in chunks
+    }
+
+    def is_shorter_copy(span, text):
+        # Another text for the same span can also be another piece of one long
+        # line. Both are kept then.
+        return text.endswith(PACKAGE_CUT_NOTE) and any(
+            other != text and other.startswith(text[:-len(PACKAGE_CUT_NOTE)])
+            for other_span, other in distinct if other_span == span
+        )
+
+    return sorted(chunk for chunk in distinct if not is_shorter_copy(*chunk))
+
+
+def _with_cut_marker(text):
+    if not text.endswith(PACKAGE_CUT_NOTE):
+        return text
+    return f"{text[:-len(PACKAGE_CUT_NOTE)]}\n{CUT_MARKER}"
+
+
+def judge_calls(
+    fixtures, calls, segments_by_fixture, concurrency, seed, positions=None, contexts=None
+):
     """Compare the two explanations of each pair in `calls`. Returns the source
-    text the judge was shown, by fixture, and the judgments, tagged by overlap.
-    `positions` are as for judge_all().
+    text of each fixture's own segments, and the judgments, tagged by overlap with
+    those. `positions` are as for judge_all(). `contexts`, as pair_contexts()
+    returns them, are shown to the judge too, and each judgment has what that
+    added as "source_added".
     """
     source_texts = _source_texts_from_segments(segments_by_fixture)
+    sources = {
+        pair: comparison_source(segments_by_fixture[pair[0]], chunks)
+        for pair, chunks in (contexts or {}).items()
+    }
     judgments = judge_all(
         [judge_fixture(fixture) for fixture in fixtures], calls, {},
         concurrency=concurrency, seed=seed, source_texts=source_texts, positions=positions,
+        comparison_texts={pair: text for pair, (text, _) in sources.items()},
     )
+    for judgment in judgments:
+        _, judgment["source_added"] = sources.get(pair_of(judgment), (None, []))
     return source_texts, tag_overlap(judgments, calls, segments_by_fixture)
 
 

@@ -4,6 +4,7 @@ Fully mocked / subprocess-isolated, same as the rest of the eval harness's
 plumbing tests: no real API calls anywhere in this file.
 """
 import contextlib
+import dataclasses
 import glob
 import hashlib
 import io
@@ -20,7 +21,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from evals.fixtures import FIXTURES_BY_NAME
 from evals.run import (
@@ -29,6 +30,7 @@ from evals.run import (
     _capture_call,
     _extract_setting,
     _settings_source,
+    _source_texts_from_segments,
     build_judge_sources,
     comparison_overlap,
     estimate_cost_usd,
@@ -502,6 +504,53 @@ class JudgeAllSourceTextsTest(unittest.TestCase):
             )
         build.assert_not_called()
         self.assertEqual(compare.call_args[0][4], "GIVEN TEXT")
+
+    def prompts(self, calls, **options):
+        """What the judge is sent for `calls` of none_attribute, with a made-up
+        source and all but the API mocked away.
+        """
+        fixture = dataclasses.replace(
+            FIXTURES_BY_NAME["none_attribute"],
+            expected_cause="author is None", expected_fix_location="blog/views.py:post_detail",
+        )
+        segments = [
+            JudgeSegment("blog/views.py (post_detail)", "def post_detail():\n    1\n", ()),
+            JudgeSegment("blog/urls.py (post_detail route)", 'path("<int:pk>/")', ()),
+        ]
+        client = MagicMock()
+        with patch("evals.judge.get_judge_client", return_value=client), patch(
+            "evals.judge.get_judge_model", return_value="m"
+        ):
+            judge_all(
+                [fixture], calls, {}, seed=1,
+                source_texts=_source_texts_from_segments({fixture.name: segments}), **options,
+            )
+        return [
+            call.kwargs["messages"][0]["content"]
+            for call in client.chat.completions.create.call_args_list
+        ]
+
+    def test_the_synthetic_prompt_is_unchanged(self):
+        """Not by a byte from what 175c720 sent, before judge_all() could be given
+        a source per comparison. Only a deliberate change to the judge prompt or
+        to how the source is laid out may change this hash.
+        """
+        [prompt] = self.prompts(self._calls("none_attribute"))
+        self.assertEqual(
+            hashlib.sha256(prompt.encode("utf-8")).hexdigest(),
+            "928ffbee69111a9bc296a229115f48f5564dad665234478a778d81fa08185b6a",
+        )
+
+    def test_a_text_for_one_comparison(self):
+        calls = [
+            {**call, "run_index": run_index}
+            for run_index in (0, 1) for call in self._calls("none_attribute")
+        ]
+        before = self.prompts(calls)
+        after = self.prompts(calls, comparison_texts={("none_attribute", 1): "ITS OWN"})
+        self.assertEqual(after[0], before[0])
+        self.assertIn("## Relevant project source\n\nITS OWN\n\n## Explanation A", after[1])
+        self.assertNotIn("ITS OWN", before[1])
 
     def test_build_judge_sources_formats_per_fixture(self):
         fixtures = [FIXTURES_BY_NAME["none_attribute"], FIXTURES_BY_NAME["str_recursion"]]

@@ -4,6 +4,7 @@ No network and no model: the source repository is made up and created in a
 temporary directory, and every client is a mock.
 """
 import contextlib
+import hashlib
 import io
 import json
 import os
@@ -705,6 +706,16 @@ class RunTest(RunTestCase):
         source = data["judge_sources"]["acme_no_orders"]
         views = self.checkouts_dir / f"shop-{self.sha}" / "src/shop/views.py"
         self.assertEqual(source["spans"], [[str(views), 1, 3]])
+        self.assertEqual(source["sha256"], hashlib.sha256(source["text"].encode()).hexdigest())
+        self.assertNotIn("models.py", source["text"])
+        # What the prompt carried, but for the function that the judge has anyway.
+        context = [call for call in data["calls"] if call["rag_enabled"]][0]["context"]
+        added = sorted(
+            [chunk["path"], chunk["start_line"], chunk["end_line"]]
+            for chunk in context if chunk["path"] != "src/shop/views.py"
+        )
+        self.assertEqual(len(added), 2)
+        self.assertEqual([j["source_added"] for j in data["judgments"][:2]], [added] * 2)
 
         for line in (
             "1 of 2 frames mapped to the source; recorded lines: 1 match it, 0 drifted",
@@ -728,6 +739,7 @@ class RunTest(RunTestCase):
         )
         for prompt in prompts:
             self.assertIn("order = find_latest_order(request)", prompt)
+            self.assertIn("### src/shop/orders.py:", prompt)
             for line in added:
                 self.assertNotIn(line, prompt)
 

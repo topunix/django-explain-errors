@@ -41,6 +41,7 @@ from evals.real_world.judging import (  # noqa: E402
     JudgeSourceError,
     judge_calls,
     judge_segments,
+    pair_contexts,
     tally,
     tally_retrieval,
 )
@@ -254,14 +255,14 @@ def _write_results(results, results_dir):
     return path
 
 
-def judge(fixtures, calls, segments, args, generator_seconds, positions=None):
+def judge(fixtures, calls, segments, args, generator_seconds, positions=None, contexts=None):
     """Have the judge compare the explanations. Returns what that adds to the
-    results. `positions` are as for judge_all().
+    results. `positions` and `contexts` are as for judge_calls().
     """
     print(f"Judging (concurrency {args.judge_concurrency})...")
     start = time.perf_counter()
     source_texts, judgments = judge_calls(
-        fixtures, calls, segments, args.judge_concurrency, args.seed, positions
+        fixtures, calls, segments, args.judge_concurrency, args.seed, positions, contexts
     )
     return {
         "judge_model": get_judge_model(),
@@ -436,7 +437,9 @@ def main(
         "calls": calls,
     }
     if args.judge:
-        results.update(judge(fixtures, calls, segments, args, generator_seconds))
+        results.update(judge(
+            fixtures, calls, segments, args, generator_seconds, contexts=pair_contexts(calls)
+        ))
     return _finish(results, results_dir)
 
 

@@ -738,6 +738,7 @@ def judge_all(
     seed=None,
     source_texts=None,
     positions=None,
+    comparison_texts=None,
 ):
     """Pair up each fixture+run's RAG-off and RAG-on calls and judge them.
     Returns the list of judgment records, in fixture-then-run order whatever
@@ -754,6 +755,9 @@ def judge_all(
 
     `positions` ({(fixture_name, run_index): rag_on_is_a}) holds the positions
     that are already settled. Nothing is drawn for those.
+
+    `comparison_texts` ({(fixture_name, run_index): source_text}) holds the
+    source for the comparisons that do not get their fixture's.
     """
     from evals.judge import compare, get_judge_client, get_judge_model
 
@@ -780,7 +784,9 @@ def judge_all(
                 {
                     "fixture": fixture,
                     "run_index": run_index,
-                    "source_text": source_text,
+                    "source_text": (comparison_texts or {}).get(
+                        (fixture.name, run_index), source_text
+                    ),
                     "off_call": calls_by_key[(fixture.name, False, run_index)],
                     "on_call": calls_by_key[(fixture.name, True, run_index)],
                     "rag_on_is_a": rag_on_is_a,
