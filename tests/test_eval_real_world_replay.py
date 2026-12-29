@@ -307,8 +307,11 @@ class PromptTest(ClientTestCase):
 
     TRACEBACK = LONG_TRACEBACK.replace("'title'\n", "'title' password=hunter2\n")
 
-    def call(self, rag_enabled, **settings):
-        """The prompt sent to the model, and the record of the call."""
+    def call(self, rag_enabled=True, arm=None, **settings):
+        """The prompt sent to the model, and the record of the call. In the arm that
+        is without or with RAG, unless another is given.
+        """
+        arm = arm or ("a" if rag_enabled else "off")
         fixture = self.fixture(
             self.TRACEBACK,
             exception_message=FIXTURE["exception_message"] + " password=hunter2",
@@ -324,7 +327,7 @@ class PromptTest(ClientTestCase):
         ):
             record = record_call(
                 ExplainErrorsMiddleware(get_response=None), fixture, mapped, checkout,
-                build_exception(fixture, mapped, checkout), rag_enabled, run_index=0,
+                build_exception(fixture, mapped, checkout), arm, run_index=0,
             )
         [call] = self.client.chat.completions.create.call_args_list
         return call.kwargs["messages"][-1]["content"], record
@@ -427,6 +430,91 @@ class PromptTest(ClientTestCase):
                 prompt, record = self.call(rag_enabled=True)
                 self.assertEqual(record["context"], [])
                 self.assertTrue(prompt.endswith(record["traceback"]))
+
+    def call_arms(self, *arms, **settings):
+        """The call() of each of `arms`."""
+        for arm in arms:
+            self.client.chat.completions.create.reset_mock()
+            yield self.call(arm=arm, **settings)
+
+    def assert_pinned_first(self, arm, pins):
+        """The prompt of `arm` is that of arm a with `pins` first, as [path, start,
+        end], and without the one chunk of arm a that has a line of them.
+        """
+        (rag_prompt, rag), (prompt, record) = self.call_arms("a", arm)
+        self.assertEqual(record["pinned"], pins)
+        spans = [
+            [chunk["path"], chunk["start_line"], chunk["end_line"]] for chunk in record["context"]
+        ]
+        self.assertEqual(spans[:len(pins)], pins)
+        kept = record["context"][len(pins):]
+        [dropped] = [chunk for chunk in rag["context"] if chunk not in kept]
+        self.assertEqual(kept, [chunk for chunk in rag["context"] if chunk != dropped])
+        self.assertTrue(any(
+            dropped["path"] == path and dropped["start_line"] <= end and start <= dropped["end_line"]
+            for path, start, end in pins
+        ))
+        before_source = rag_prompt.partition(self.rendered(rag["context"]))[0]
+        self.assertTrue(before_source.endswith("\n\nRelevant project source:\n\n"))
+        self.assertEqual(prompt, before_source + self.rendered(record["context"]))
+        self.assertEqual(record["retrieval"], rag["retrieval"])
+        self.assertEqual(record["traceback"], rag["traceback"])
+
+    @requires_sqlite_vec
+    def test_the_innermost_frame_pinned(self):
+        self.TRACEBACK = TRACEBACK
+        self.assert_pinned_first("c1", [["src/shop/views.py", 1, 3]])
+
+    @requires_sqlite_vec
+    def test_every_frame_pinned(self):
+        # Two of the three frames are in one function.
+        self.assert_pinned_first(
+            "c2", [["src/shop/orders.py", 5, 6], ["src/shop/orders.py", 1, 2]]
+        )
+
+    @requires_sqlite_vec
+    def test_pins_share_the_budget(self):
+        [(_, whole)] = self.call_arms("c2")
+        first = whole["context"][0]
+        budget = len(whole["traceback"]) + len("Relevant project source:\n\n" + self.rendered([first]))
+        [(prompt, record)] = self.call_arms("c2", EXPLAIN_ERRORS_RAG_MAX_PROMPT_CHARS=budget)
+        self.assertEqual(record["context"], [first])
+        self.assertTrue(prompt.endswith(first["text"] + "\n...(truncated)..."))
+        # Whether or not the prompt had room for it.
+        self.assertEqual(record["pinned"], whole["pinned"])
+
+    def test_the_pins_are_kept_when_retrieval_fails(self):
+        with patch(
+            "explain_errors.middleware.retrieve_chunks", side_effect=RuntimeError("no luck")
+        ), patch.object(self, "get_index", return_value=[SimpleNamespace(path="unused")]):
+            with self.assertLogs("evals.real_world.replay", "WARNING") as logs:
+                [(prompt, record)] = self.call_arms("c1")
+        self.assertIn("no luck", logs.output[0])
+        self.assertEqual(record["pinned"], [["src/shop/orders.py", 5, 6]])
+        self.assertEqual(record["context"], [{
+            "path": "src/shop/orders.py", "start_line": 5, "end_line": 6,
+            "text": "def title(order):\n    return order.title.strip()",
+        }])
+        self.assertTrue(prompt.endswith(self.rendered(record["context"])))
+        self.assertIsNone(record["retrieval"])
+
+    @requires_sqlite_vec
+    def test_nothing_to_pin(self):
+        self.TRACEBACK = LONG_TRACEBACK.replace("line 6, in title", "line 600, in title")
+        (rag_prompt, rag), (prompt, record) = self.call_arms("a", "c1")
+        self.assertEqual(prompt, rag_prompt)
+        self.assertEqual((record["pinned"], record["context"]), ([], rag["context"]))
+
+    @requires_sqlite_vec
+    def test_the_arm_of_a_call(self):
+        records = [record for _, record in self.call_arms("off", "a", "c1", "c2")]
+        self.assertEqual(
+            [(r["arm"], r["rag_enabled"], "context" in r, "pinned" in r) for r in records],
+            [
+                ("off", False, False, False), ("a", True, True, False),
+                ("c1", True, True, True), ("c2", True, True, True),
+            ],
+        )
 
     def test_a_failed_generation(self):
         self.client.chat.completions.create.side_effect = RuntimeError("no luck")
@@ -554,6 +642,36 @@ class IndexTest(ClientTestCase):
         self.client.embeddings.create.side_effect = None
 
 
+class ArmsOptionTest(unittest.TestCase):
+
+    def parse(self, *argv):
+        return run_module._parse_args(argv)[1].arms
+
+    def assert_usage_error(self, message, *argv):
+        output = io.StringIO()
+        with self.assertRaises(SystemExit) as raised, contextlib.redirect_stderr(output):
+            self.parse(*argv)
+        self.assertEqual(raised.exception.code, 2)
+        self.assertIn(message, output.getvalue())
+
+    def test_the_order_is_kept(self):
+        self.assertEqual(self.parse(), ("off", "a"))
+        self.assertEqual(self.parse("--no-judge", "--arms", "c2,off,c1"), ("c2", "off", "c1"))
+
+    def test_errors(self):
+        for value, message in (
+            ("a,b", "no arm named 'b'. The arms are off, a, c1, c2"),
+            ("a, c1", "no arm named ' c1'"),
+            ("", "no arm named ''"),
+            ("a,c1,a", "an arm is listed twice in 'a,c1,a'"),
+        ):
+            with self.subTest(value):
+                self.assert_usage_error(message, "--arms", value)
+        self.assert_usage_error(
+            "--rejudge cannot be combined with --arms", "--rejudge", "x.json", "--arms", "off,a"
+        )
+
+
 class RunTestCase(ReplayTestCase):
     """Runs the entry point, in a process of its own: it sets up Django itself."""
 
@@ -663,6 +781,24 @@ class RunTest(RunTestCase):
         })
         self.assertEqual(self.judge_prompts(), [])
         self.assertIn("Generation failures: 0 of 4 calls. Nothing was judged.", output)
+
+    @requires_sqlite_vec
+    def test_the_calls_of_each_arm(self):
+        self.write_fixture()
+        data, output = self.run_and_load("--runs", "2", "--arms", "off,c1,a", "--no-judge")
+        self.assertEqual(
+            [(call["arm"], call["run_index"]) for call in data["calls"]],
+            [(arm, run_index) for arm in ("off", "c1", "a") for run_index in (0, 1)],
+        )
+        for call in data["calls"][2:4]:
+            self.assertEqual(call["pinned"], [["src/shop/views.py", 1, 3]])
+            self.assertEqual(
+                call["context"][0],
+                {"path": "src/shop/views.py", "start_line": 1, "end_line": 3, "text": VIEWS.rstrip()},
+            )
+        # One index for all of them.
+        self.assertEqual(output.count("indexing"), 1)
+        self.assertNotIn("reusing", output)
 
     @requires_sqlite_vec
     def test_the_judgments(self):

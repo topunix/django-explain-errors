@@ -1,8 +1,8 @@
 #!/usr/bin/env python
-"""Explain the recorded tracebacks of the real-world fixtures, without and with
-RAG, and have the judge compare the two.
+"""Explain the recorded tracebacks of the real-world fixtures in several arms,
+which by default are without and with RAG, and have the judge compare them.
 
-    python evals/real_world/run.py --runs N [--fixture NAME] [--no-judge]
+    python evals/real_world/run.py --runs N [--arms LIST] [--fixture NAME] [--no-judge]
 
 Costs money: it calls the embeddings and the chat API, and the judge. How it
 works is in "Real-world fixtures" in evals/METHODOLOGY.md.
@@ -27,6 +27,7 @@ if str(REPO_ROOT) not in sys.path:  # run as a script
     sys.path.insert(0, str(REPO_ROOT))
 
 from evals.judge import get_judge_client, get_judge_model  # noqa: E402
+from evals.real_world.arms import ARMS, DEFAULT_ARMS, OFF, parse_arms  # noqa: E402
 from evals.real_world.audit import audit, fails, report  # noqa: E402
 from evals.real_world.fetch import CHECKOUTS_DIR, FetchError, fetch_source  # noqa: E402
 from evals.real_world.frames import (  # noqa: E402
@@ -112,8 +113,8 @@ def _segments(prepared):
     }
 
 
-def replay(middleware, prepared, index, runs):
-    """The records of `runs` calls without RAG, then as many with it."""
+def replay(middleware, prepared, index, arms, runs):
+    """The records of `runs` calls in each of `arms`, one arm after the other."""
     from django.test import override_settings
 
     from evals.real_world.index import index_settings
@@ -121,15 +122,13 @@ def replay(middleware, prepared, index, runs):
     fixture, checkout, mapped, _ = prepared
     exception = build_exception(fixture, mapped, checkout)
     calls = []
-    for rag_enabled in (False, True):
+    for arm in arms:
         with override_settings(
-            EXPLAIN_ERRORS_RAG_ENABLED=rag_enabled,
+            EXPLAIN_ERRORS_RAG_ENABLED=arm != OFF,
             **index_settings(fixture, checkout, index.path),
         ):
             calls += [
-                record_call(
-                    middleware, fixture, mapped, checkout, exception, rag_enabled, run_index
-                )
+                record_call(middleware, fixture, mapped, checkout, exception, arm, run_index)
                 for run_index in range(runs)
             ]
     return calls
@@ -173,8 +172,11 @@ def _parse_args(argv):
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
+    parser.add_argument("--runs", type=int, help="calls per fixture and arm (default 1)")
     parser.add_argument(
-        "--runs", type=int, help="calls per fixture, without and with RAG (default 1)"
+        "--arms", type=parse_arms, metavar="LIST",
+        help=f"comma-separated arms, the baseline first: any of {', '.join(ARMS)} "
+        f"(default {','.join(DEFAULT_ARMS)})",
     )
     parser.add_argument(
         "--fixture", action="append", metavar="NAME", help="only this fixture (repeatable)"
@@ -209,6 +211,7 @@ def _parse_args(argv):
     else:
         given = [option for option, is_given in (
             ("--runs", args.runs is not None),
+            ("--arms", args.arms is not None),
             ("--fixture", args.fixture),
             ("--no-judge", not args.judge),
             ("--allow-index-cost", args.allow_index_cost),
@@ -217,6 +220,10 @@ def _parse_args(argv):
             parser.error(f"--rejudge cannot be combined with {', '.join(given)}")
     if args.runs is None:
         args.runs = 1
+    if args.arms is None:
+        args.arms = DEFAULT_ARMS
+    if args.judge and args.arms != DEFAULT_ARMS:
+        parser.error("arms other than the default need --no-judge")
     if args.runs < 1:
         parser.error("--runs must be at least 1")
     if args.judge_concurrency < 1:
@@ -425,7 +432,7 @@ def main(
     start = time.perf_counter()
     calls = []
     for one, index in zip(prepared, indexes):
-        calls += replay(middleware, one, index, args.runs)
+        calls += replay(middleware, one, index, args.arms, args.runs)
     generator_seconds = time.perf_counter() - start
 
     results = {
