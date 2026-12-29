@@ -938,6 +938,32 @@ class RunTest(RunTestCase):
         self.assertNotIn("indexing", result.stdout)
         self.assertEqual(self.results(), [])
 
+    @requires_sqlite_vec
+    def test_a_leak_in_a_pin_stops_the_run(self):
+        # The audit does not read this file, but the frame is in it.
+        self.write(
+            "src/shop/views.py",
+            f"{VIEWS}\n\ndef other(request):\n    return render_empty_order_page(request)\n",
+        )
+        self.sha = self.commit()
+        self.write_fixture(
+            index_exclude=["src/shop/views.py"],
+            expected_fix_locations=["src/shop/models.py:Order"], fix_in_traceback=False,
+        )
+        traceback = TRACEBACK.replace(
+            "    return order.title", "    return render_empty_order_page(request)"
+        ).replace("line 3, in latest_order", "line 7, in other")
+        self.assertNotEqual(traceback, TRACEBACK)
+        (self.fixtures_dir / FIXTURE["name"] / "traceback.txt").write_text(traceback)
+        result = self.run_main("--arms", "a,c1", "--no-judge")
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn(
+            "acme_no_orders: LEAK in a pin: return render_empty_order_page(request)", result.stderr
+        )
+        self.assertNotIn("indexing", result.stdout)
+        # The arms without pins do not have it.
+        self.assertEqual(self.run_main("--no-judge").returncode, 0)
+
     def test_options(self):
         self.write_fixture()
         for options, message in (

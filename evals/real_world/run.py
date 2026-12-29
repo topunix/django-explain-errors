@@ -40,6 +40,7 @@ from evals.real_world.judging import (  # noqa: E402
     GROUP_LABELS,
     OVERALL,
     JudgeSourceError,
+    check_no_fix_lines,
     judge_calls,
     judge_segments,
     pair_contexts,
@@ -59,7 +60,7 @@ from evals.real_world.rejudge import (  # noqa: E402
     recorded_positions,
     relocate_retrieval,
 )
-from evals.real_world.replay import build_exception, record_call  # noqa: E402
+from evals.real_world.replay import arm_pins, build_exception, record_call  # noqa: E402
 from evals.run import (  # noqa: E402
     DEFAULT_JUDGE_CONCURRENCY,
     RESULTS_DIR,
@@ -111,6 +112,15 @@ def _segments(prepared):
         fixture.name: judge_segments(fixture, checkout, mapped)
         for fixture, checkout, mapped, _ in prepared
     }
+
+
+def check_pins(prepared, arms):
+    """Raise JudgeSourceError if a pin of any of `arms` has a line of the fix. The
+    audit does not see to that: a frame can be in a file that is not indexed.
+    """
+    for fixture, checkout, mapped, _ in prepared:
+        texts = [pin["chunk_text"] for arm in arms for pin in arm_pins(arm, mapped, checkout)]
+        check_no_fix_lines(fixture, texts, "LEAK in a pin")
 
 
 def replay(middleware, prepared, index, arms, runs):
@@ -420,6 +430,7 @@ def main(
         sys.exit(str(exc))
     try:
         prepared = [prepare(fixture, checkouts_dir) for fixture in fixtures]
+        check_pins(prepared, args.arms)
         if args.judge:
             segments = _segments(prepared)
         indexes = [

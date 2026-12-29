@@ -54,7 +54,7 @@ JudgeFixture = namedtuple(
 
 
 class JudgeSourceError(Exception):
-    """The judge would be shown a line of the fix."""
+    """The judge, or the generator, would be shown a line of the fix."""
 
 
 def judge_fixture(fixture):
@@ -86,7 +86,10 @@ def judge_segments(fixture, checkout, mapped):
         for (path, start, end), text in texts.items()
         if not any(_lies_within((path, start, end), other) for other in whole)
     ]
-    _check_no_fix_lines(fixture, segments)
+    check_no_fix_lines(
+        fixture, [fixture.expected_cause, *(segment.content for segment in segments)],
+        "LEAK to the judge",
+    )
     return segments
 
 
@@ -168,14 +171,17 @@ def _lies_within(span, other):
     return span != other and path == other_path and other_start <= start and end <= other_end
 
 
-def _check_no_fix_lines(fixture, segments):
+def check_no_fix_lines(fixture, texts, finding):
+    """Raise JudgeSourceError if one of `texts` has a line that the fix adds, by the
+    audit's rules. `finding` says in the message what is wrong then.
+    """
     find_fix_lines = fix_line_finder(fixture)
-    shown = "\n".join([fixture.expected_cause, *(segment.content for segment in segments)])
+    shown = "\n".join(texts)
     found = {fix_line for line in shown.split("\n") for fix_line in find_fix_lines(line)}
     leaks = sorted(found.difference(fixture.realistic_lines))
     if leaks:
         raise JudgeSourceError(
-            "\n".join(f"{fixture.name}: LEAK to the judge: {leak}" for leak in leaks)
+            "\n".join(f"{fixture.name}: {finding}: {leak}" for leak in leaks)
         )
 
 
