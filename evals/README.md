@@ -416,14 +416,16 @@ These fields say what the retrieved context was. Files written before them lack 
 
 - Call `pinned` (`c1` and `c2` only): `[path, start_line, end_line]` for each pin of
   the arm, with `path` relative to the checkout, in the order of the prompt. It is
-  empty if there was nothing to pin. A pin that did not fit in the prompt is listed
-  here, but not in `context`.
+  empty if there was nothing to pin. A pin that did not fit in the allowance for pins
+  is listed here, but not in `context`.
 - Call `context` (RAG-on calls only): the pins and retrieved chunks whose text was in the
   generator's prompt, in the order of the prompt, each with `path` (relative to
   the checkout), `start_line`, `end_line` and `text`. `text` is what the prompt
-  carried. If the prompt budget cut the chunk, it ends as the prompt did, with the
-  package's `...(truncated)...`. A chunk that did not fit is not listed. Without
-  pins, the list is empty if retrieval failed or returned nothing.
+  carried. Pins are cut at their own allowance and retrieved chunks at the prompt
+  budget (see "The arms" in METHODOLOGY.md), so there can be a cut in each part. The
+  text of a chunk that was cut ends with the package's `...(truncated)...`. A chunk
+  that did not fit is not listed. Without pins, the list is empty if retrieval failed
+  or returned nothing.
 - Judgment `source_added`: `[path, start_line, end_line]` for each chunk that the
   judge's source for this comparison has besides the fixed segments, or `[]`. Like
   `overlap`, a skipped pair has it too, though the judge was not asked.
@@ -1025,14 +1027,16 @@ chunk was among the recorded candidates, and all of them ranked below the cut.
 recorded, or whose paths cannot be matched to the source, counts as "no record".
 
 Each arm with RAG has a report of its own, under a heading with its name. For `c1`
-and `c2` there is one more state, before the others: "pinned" means that a pin of the
-call shares a file and a line with the location. A call whose retrieval failed can
-be "pinned" too. Pins and retrieved chunks are counted from the call's records,
-whether or not the prompt budget had room for them. "Retrieved" is what the
-package's own record says: in `c1` and `c2`, a returned chunk that overlaps with a pin
-is left out of the prompt and still counts, so for these arms "retrieved" does not
-prove that the model saw it. The call's `context` does. A file without arms has one
-report, without headings.
+and `c2` there is one more state, before the others: "pinned" means that a pin that
+the prompt carried shares a file and a line with the location. Such a pin is in both
+the call's `pinned` and its `context`. One that was cut counts with all its lines,
+also those that were cut off. One that did not fit does not count, and the location
+gets one of the other states. A call whose retrieval failed can be "pinned" too.
+Retrieved chunks are counted whether or not the prompt budget had room for them:
+"retrieved" is what the package's own record says. In `c1` and `c2`, a returned chunk
+that overlaps with a pin is left out of the prompt and still counts, so for these
+arms "retrieved" does not prove that the model saw it. The call's `context` does. A
+file without arms has one report, without headings.
 
 ### Limits
 
