@@ -667,6 +667,8 @@ class ArmsOptionTest(unittest.TestCase):
         ):
             with self.subTest(value):
                 self.assert_usage_error(message, "--arms", value)
+        self.assert_usage_error("--arms needs two arms or more to compare", "--arms", "a")
+        self.assertEqual(self.parse("--arms", "a", "--no-judge"), ("a",))
         self.assert_usage_error(
             "--rejudge cannot be combined with --arms", "--rejudge", "x.json", "--arms", "off,a"
         )
@@ -833,6 +835,7 @@ class RunTest(RunTestCase):
                 )
             ],
         )
+        self.assertEqual({(j["candidate"], j["baseline"]) for j in data["judgments"]}, {("a", "off")})
         tallies = data["tallies"]
         self.assertEqual(
             tallies["wins_by_group"]["overall"],
@@ -974,6 +977,44 @@ class RunTest(RunTestCase):
                 result = self.run_main(*options)
                 self.assertEqual(result.returncode, 2)
                 self.assertIn(message, result.stderr)
+
+
+@requires_sqlite_vec
+class ArmsRunTest(RunTestCase):
+
+    def test_two_comparisons(self):
+        self.write_fixture()
+        data, output = self.run_and_load(
+            "--runs", "2", "--arms", "a,c1,c2", "--seed", "7", "--judge-concurrency", "2"
+        )
+        self.assertEqual(
+            [(j["candidate"], j["baseline"], j["run_index"]) for j in data["judgments"]],
+            [("c1", "a", 0), ("c1", "a", 1), ("c2", "a", 0), ("c2", "a", 1)],
+        )
+        rng = random.Random(7)
+        self.assertEqual(
+            [j["rag_on_is_a"] for j in data["judgments"]], [rng.random() < 0.5 for _ in range(4)]
+        )
+        self.assertEqual(list(data["tallies"]), ["c1_vs_a", "c2_vs_a"])
+        for tallies in data["tallies"].values():
+            self.assertEqual(sum(tallies["wins_by_group"]["overall"].values()), 2)
+        self.assertEqual(len(self.judge_prompts()), 4)
+        self.assertEqual(list(data["judge_sources"]), [FIXTURE["name"]])
+        for line in (
+            "By arm:\n  a: 2 calls, 0 generation failures, 0 retrieval failures, median latency ",
+            "\n  c2: 2 calls, ",
+            "\n== Arm c1 against arm a, the baseline ==\n",
+            "\n== Arm c2 against arm a, the baseline ==\n",
+        ):
+            self.assertIn(line, output)
+
+    def test_an_arm_against_rag_off(self):
+        self.write_fixture()
+        data, _ = self.run_and_load("--arms", "off,c1")
+        [judgment] = data["judgments"]
+        self.assertEqual((judgment["candidate"], judgment["baseline"]), ("c1", "off"))
+        # The shape for one comparison.
+        self.assertEqual(sum(data["tallies"]["wins_by_group"]["overall"].values()), 1)
 
 
 @requires_sqlite_vec

@@ -6,11 +6,14 @@ synthetic harness. What the judge sees and does not see is described in
 "Real-world fixtures" in evals/METHODOLOGY.md.
 """
 import ast
+import random
+import statistics
 from collections import defaultdict, namedtuple
 from itertools import chain
 from operator import itemgetter
 
 from evals.judge import format_source_section
+from evals.real_world.arms import arm_of, arms_of
 from evals.real_world.audit import definitions_named, fix_line_finder
 from evals.real_world.frames import innermost_frame
 from evals.real_world.rejudge import pair_of
@@ -278,6 +281,49 @@ def judge_calls(
     return source_texts, tag_overlap(judgments, calls, segments_by_fixture)
 
 
+def judge_comparisons(fixtures, compared, segments_by_fixture, concurrency, seed):
+    """Judge several comparisons. `compared` is {Comparison: (calls, positions,
+    contexts)}, the last two as for judge_calls(). Returns {Comparison: judgments},
+    each judgment with its "candidate" and "baseline".
+
+    The positions that are not settled are drawn from one generator, by comparison
+    in the order of `compared`, then by fixture, then by run.
+    """
+    rng = random.Random(seed)
+    judged = {}
+    for comparison, (calls, positions, contexts) in compared.items():
+        sides = comparison.as_sides(calls)
+        _, judgments = judge_calls(
+            fixtures, sides, segments_by_fixture, concurrency, seed,
+            draw_positions(fixtures, sides, positions, rng), contexts,
+        )
+        judged[comparison] = [{**judgment, **comparison._asdict()} for judgment in judgments]
+    return judged
+
+
+def draw_positions(fixtures, calls, settled, rng):
+    """{pair: whether the candidate is explanation A} for the pairs in `calls`, in
+    the order of judge_all(). Nothing is drawn for those in `settled`.
+    """
+    pairs = [
+        (fixture.name, run_index)
+        for fixture in fixtures
+        for run_index in sorted({c["run_index"] for c in calls if c["fixture"] == fixture.name})
+    ]
+    return {pair: settled[pair] if pair in settled else rng.random() < 0.5 for pair in pairs}
+
+
+def tally_comparisons(judged, calls):
+    """The results file's "tallies": the tally() of the only comparison in `judged`,
+    {Comparison: judgments}, or if there are several, of each by its key.
+    """
+    tallies = {
+        comparison.key: tally(judgments, comparison.calls_in(calls))
+        for comparison, judgments in judged.items()
+    }
+    return tallies if len(tallies) > 1 else next(iter(tallies.values()))
+
+
 def tally(judgments, calls):
     """The results file's "tallies". The counts by group also have them OVERALL."""
     by_group = tally_judgments(judgments, GROUP_LABELS)
@@ -302,3 +348,22 @@ def tally_retrieval(calls):
     """
     rag_on = [call for call in calls if call["rag_enabled"]]
     return {"failures": sum(call["retrieval"] is None for call in rag_on), "calls": len(rag_on)}
+
+
+def describe_arms(calls):
+    """Yield a line to print about the calls of each arm. The means are over the calls
+    that have a token count.
+    """
+    for arm in arms_of(calls):
+        of_arm = [call for call in calls if arm_of(call) == arm]
+        failures = tally_generation(of_arm)["failures"]
+        parts = [f"{len(of_arm)} calls", f"{failures} generation failures"]
+        if of_arm[0]["rag_enabled"]:
+            parts.append(f"{tally_retrieval(of_arm)['failures']} retrieval failures")
+        latency = statistics.median(call["latency_seconds"] for call in of_arm)
+        parts.append(f"median latency {latency:.2f}s")
+        for kind in ("prompt", "completion"):
+            counts = [n for n in (call[f"{kind}_tokens"] for call in of_arm) if n is not None]
+            mean = f"{statistics.mean(counts):.0f}" if counts else "not captured"
+            parts.append(f"mean {kind} tokens {mean}")
+        yield f"{arm}: {', '.join(parts)}"
