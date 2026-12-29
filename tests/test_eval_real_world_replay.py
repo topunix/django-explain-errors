@@ -14,6 +14,7 @@ import tempfile
 import traceback
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from django.test import override_settings
@@ -303,7 +304,7 @@ class PromptTest(ClientTestCase):
 
     TRACEBACK = LONG_TRACEBACK.replace("'title'\n", "'title' password=hunter2\n")
 
-    def call(self, rag_enabled):
+    def call(self, rag_enabled, **settings):
         """The prompt sent to the model, and the record of the call."""
         fixture = self.fixture(
             self.TRACEBACK,
@@ -315,10 +316,11 @@ class PromptTest(ClientTestCase):
             index_path = self.get_index()[0].path
         mapped = map_frames(fixture, checkout)
         with override_settings(
-            EXPLAIN_ERRORS_RAG_ENABLED=rag_enabled, **index_settings(fixture, checkout, index_path)
+            EXPLAIN_ERRORS_RAG_ENABLED=rag_enabled,
+            **{**index_settings(fixture, checkout, index_path), **settings},
         ):
             record = record_call(
-                ExplainErrorsMiddleware(get_response=None), fixture, mapped,
+                ExplainErrorsMiddleware(get_response=None), fixture, mapped, checkout,
                 build_exception(fixture, mapped, checkout), rag_enabled, run_index=0,
             )
         [call] = self.client.chat.completions.create.call_args_list
@@ -337,6 +339,7 @@ class PromptTest(ClientTestCase):
         self.assertIsNone(record["generation_error"])
         self.assertGreaterEqual(record["latency_seconds"], 0)
         self.assertNotIn("retrieval", record)
+        self.assertNotIn("context", record)
         self.assert_nothing_ran(before)
 
     @requires_sqlite_vec
@@ -356,6 +359,71 @@ class PromptTest(ClientTestCase):
         self.assertIn("def title(order):\n    return order.title.strip()", query)
         self.assertNotIn("hunter2", query)
         self.assert_nothing_ran(before)
+
+    def rendered(self, context):
+        """The prompt's source section, had it been made of `context`."""
+        checkout = self.fetch()
+        return "\n\n".join(
+            f"--- {checkout / chunk['path']}:{chunk['start_line']}-{chunk['end_line']} ---\n"
+            f"{chunk['text']}"
+            for chunk in context
+        )
+
+    @requires_sqlite_vec
+    def test_the_context_is_what_the_prompt_carried(self):
+        prompt, record = self.call(rag_enabled=True)
+        source = prompt.partition("\n\nRelevant project source:\n\n")[2]
+        self.assertEqual(self.rendered(record["context"]), source)
+        returned = [c for c in record["retrieval"]["candidates"] if c["returned"]]
+        self.assertEqual(
+            [
+                (str(self.fetch() / chunk["path"]), chunk["start_line"], chunk["end_line"])
+                for chunk in record["context"]
+            ],
+            [(c["file_path"], c["start_line"], c["end_line"]) for c in returned],
+        )
+        self.assertIn(
+            {"path": "src/shop/views.py", "start_line": 1, "end_line": 3, "text": VIEWS.rstrip()},
+            record["context"],
+        )
+
+    @requires_sqlite_vec
+    def test_the_context_when_the_prompt_is_cut(self):
+        _, whole = self.call(rag_enabled=True)
+        first, second, third = whole["context"]
+        heading = "Relevant project source:\n\n"
+        before_second = len(heading + self.rendered([first, {**second, "text": ""}]))
+        note = "\n...(truncated)..."
+        for budget, context in (
+            # In the second chunk, and at each of its ends.
+            (before_second + 5, [first, {**second, "text": second["text"][:5] + note}]),
+            (before_second + 1, [first, {**second, "text": second["text"][:1] + note}]),
+            (before_second, [first]),
+            (before_second + len(second["text"]), [first, second]),
+            # In the third one's header.
+            (before_second + len(second["text"]) + 6, [first, second]),
+            (3, []),
+            (0, []),
+        ):
+            with self.subTest(budget):
+                self.client.chat.completions.create.reset_mock()
+                prompt, record = self.call(
+                    rag_enabled=True,
+                    EXPLAIN_ERRORS_RAG_MAX_PROMPT_CHARS=len(whole["traceback"]) + budget,
+                )
+                self.assertEqual(record["context"], context)
+                self.assertIn(self.rendered(context), prompt)
+                self.assertNotIn(third["text"], prompt)
+
+    def test_the_context_when_nothing_was_retrieved(self):
+        for retrieved in ({"side_effect": RuntimeError("no luck")}, {"return_value": []}):
+            with self.subTest(retrieved), patch(
+                "explain_errors.middleware.retrieve_chunks", **retrieved
+            ), patch.object(self, "get_index", return_value=[SimpleNamespace(path="unused")]):
+                self.client.chat.completions.create.reset_mock()
+                prompt, record = self.call(rag_enabled=True)
+                self.assertEqual(record["context"], [])
+                self.assertTrue(prompt.endswith(record["traceback"]))
 
     def test_a_failed_generation(self):
         self.client.chat.completions.create.side_effect = RuntimeError("no luck")
@@ -580,6 +648,11 @@ class RunTest(RunTestCase):
             self.assertEqual(call["explanation"], "Mocked explanation.")
             self.assertEqual(call["traceback"], TRACEBACK)
             self.assertEqual(bool(call.get("retrieval")), call["rag_enabled"])
+            self.assertEqual("context" in call, call["rag_enabled"])
+        self.assertIn(
+            {"path": "src/shop/views.py", "start_line": 1, "end_line": 3, "text": VIEWS.rstrip()},
+            data["calls"][-1]["context"],
+        )
 
         self.assertLessEqual(set(data), {
             "fixture_set", "timestamp", "git_sha", "generator_model", "embedding_model", "runs",

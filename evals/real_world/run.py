@@ -126,7 +126,9 @@ def replay(middleware, prepared, index, runs):
             **index_settings(fixture, checkout, index.path),
         ):
             calls += [
-                record_call(middleware, fixture, mapped, exception, rag_enabled, run_index)
+                record_call(
+                    middleware, fixture, mapped, checkout, exception, rag_enabled, run_index
+                )
                 for run_index in range(runs)
             ]
     return calls
