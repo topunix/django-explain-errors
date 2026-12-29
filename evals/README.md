@@ -375,14 +375,15 @@ It writes `evals/results/real-world-<timestamp>.json` (git-ignored):
 | `fixture_set` | Always `"real_world"`. |
 | `git_sha`, `generator_model`, `embedding_model`, `runs`, `timestamp` | As in the synthetic results file. |
 | `fixtures` | By name: `repo_url`; `commit`, the source used; `frames`, how many there are and are `mapped` to the source, and which are `unmapped`; `line_drift`, how many recorded lines match the source, and the `mismatches`; `index`, its size, estimated cost and whether it was reused. |
-| `calls` | One per call, with the fields of the synthetic file except `group` and `status_code`. |
+| `calls` | One per call, with the fields of the synthetic file except `group` and `status_code`. RAG-on calls also have `context`, described below. |
 
 Unless it was run with `--no-judge`, the file also has:
 
 | Field | Meaning |
 |---|---|
-| `judge_model`, `seed`, `timing`, `judge_sources` | As in the synthetic results file. |
-| `judgments` | One per pair of calls, as in the synthetic file, `overlap` included. `group` is `fix_in_traceback` or `fix_outside_traceback`. |
+| `judge_model`, `seed`, `timing` | As in the synthetic results file. |
+| `judge_sources` | As in the synthetic results file, but only the fixed segments of each fixture's source, without the retrieved context that a comparison adds to them. |
+| `judgments` | One per pair of calls, as in the synthetic file, `overlap` included, which is worked out from the fixed segments alone. `group` is `fix_in_traceback` or `fix_outside_traceback`. Each also has `source_added`, described below. |
 | `tallies` | The counts below. |
 | `rejudged_from` | Only in a file that `--rejudge` wrote. See [Judging a saved file again](#judging-a-saved-file-again). |
 
@@ -394,6 +395,18 @@ Unless it was run with `--no-judge`, the file also has:
 | `judge_failures`, `judge_retries`, `judge_in_flight_retries` | Comparisons without a usable verdict, repeated judge requests, and those of them that waited for the in-flight budget. |
 | `generation` | `failures` out of `calls` that gave no explanation. |
 | `retrieval` | `failures` out of the RAG-on `calls` in which retrieval failed, so that the traceback was all the model had. |
+
+Two fields say what the retrieved context was. Files written before them lack both:
+
+- Call `context` (RAG-on calls only): the chunks whose text was in the
+  generator's prompt, in the order of the prompt, each with `path` (relative to
+  the checkout), `start_line`, `end_line` and `text`. `text` is what the prompt
+  carried. If the prompt budget cut the chunk, it ends as the prompt did, with the
+  package's `...(truncated)...`. A chunk that did not fit is not listed. The list
+  is empty if retrieval failed or returned nothing.
+- Judgment `source_added`: `[path, start_line, end_line]` for each chunk that the
+  judge's source for this comparison has besides the fixed segments, or `[]`. Like
+  `overlap`, a skipped pair has it too, though the judge was not asked.
 
 Like `evals/run.py`, it exits with status 1 if there were judge failures, once
 the results file is written.
@@ -449,6 +462,13 @@ only the judge is paid for.
 - With `--rejudge-all` it judges every pair that has two explanations.
 - A pair keeps its recorded A/B position. Only a pair that has none draws one,
   from `--seed`.
+- The judge is shown what it would be in a run that made this file: the fixture's
+  fixed segments and the `context` saved with the pair's calls. Nothing is
+  retrieved again.
+- If the RAG-on calls have no `context`, because the file is from before it was
+  recorded, the judge is shown the fixed segments alone, and a line of the output
+  says so. If even one lacks it, that goes for every pair, so that one file never
+  mixes the two.
 - `--runs`, `--fixture`, `--no-judge` and `--allow-index-cost` cannot be used
   with it.
 
@@ -456,7 +476,7 @@ It stops before anything is paid for if the new judgments would not be comparabl
 with the ones in the file:
 
 - a fixture is gone, or is at another commit than the one it was explained at;
-- the source for the judge, which is built again from that commit, does not have
+- a fixture's fixed segments, which are built again from that commit, do not have
   the `sha256` in the file's `judge_sources`;
 - `EVAL_JUDGE_MODEL` is not the file's `judge_model`. With `--rejudge-all` it may
   be another model, which is then recorded.
@@ -904,6 +924,9 @@ There were 2 generation failures, both RAG-on and both an empty reply at the
 1,000-token limit (`nautobot-8025` run index 1, `wagtail-9561` run index 2), and
 0 retrieval failures. Of 42 comparisons, 40 were scored and 2 skipped, with 0
 judge failures.
+
+This run was judged on the fixed source alone, without the retrieved context that
+the judge is shown now, so its results are not comparable with those of later runs.
 
 ### Wins
 

@@ -2,6 +2,16 @@
 
 History of how the eval questions evolved and harness bugs that affected past results. Current results and limitations are in README.md.
 
+**2026-12-29: the judge is shown the retrieved context, on the real-world set.**
+Before this, the judge had one fixed source per fixture: the expected fix
+locations and the function of the innermost project frame. It never saw what RAG
+had retrieved, so a correct detail that an explanation took from a retrieved
+chunk could be marked absent or contradicted. The source for a comparison now
+also has the chunks that were in either call's prompt (see "Judging a replay"
+below). Real-world results judged before this change, the run of 2026-12-27 in
+README.md included, are not comparable with results judged after it, because the
+judge's inputs differ. The synthetic set is judged as before.
+
 **2026-11-18: judge source section changed, judge inputs now recorded.** For
 a fixture whose `expected_fix_location` is a `settings.py` setting
 (`missing_tag_library`, `fixture_app/settings.py:INSTALLED_APPS`), the judge
@@ -526,26 +536,54 @@ pair in which either call has no explanation is skipped and counted, as there.
     file if it names none;
   - the function that the innermost project frame's line is in. If that line is
     in no function, for example at the top level of a module, the ten lines on
-    each side of it.
+    each side of it;
+  - the retrieved context: the chunks whose text was in the prompt of either
+    call.
+
+The first two are the fixed segments, the same in every comparison of a fixture.
+The context can differ from one comparison to the next.
 
 Each segment is labelled `path:start-end`. Functions and classes come with their
 decorators. A segment that lies within another is not shown a second time. The
-source is redacted like everything the package sends to an API. A segment of more
-than 8,000 characters (`MAX_SEGMENT_CHARS`) is cut at the end of a line, and a
-marker says so. Its label and its recorded span still have the full range, so a
+source is redacted like everything the package sends to an API. A fixed segment
+of more than 8,000 characters (`MAX_SEGMENT_CHARS`) is cut at the end of a line,
+and a marker says so. Its label and its recorded span still have the full range, so a
 retrieved chunk can overlap with lines the judge was not shown.
+
+*One shared section.* The fixed segments and the context are one section, the
+same text for explanation A and explanation B. A section per side would tell the
+judge which side had RAG, since the other one would be empty or shorter. So the
+judge can use a chunk to check a claim, but cannot tell from the section whose
+prompt it was in:
+
+- An added chunk is labelled as a fixed segment is, with its path in the checkout.
+- All segments are in the order of their path, then of their first line. Neither
+  the order of retrieval nor the side has any influence.
+- A chunk that both prompts carried is shown once. If one of them had room for
+  more of it, that longer text is shown.
+- A chunk that lies within a fixed segment is left out, unless that segment is
+  cut. A chunk that only overlaps with one is shown whole.
+- The judge is shown only as much of a chunk as the prompt carried. If the prompt
+  budget cut it, it ends with the same marker as a fixed segment that is cut, and
+  not with the package's own note, which no fixed segment has.
+
+There is no leak check for the added chunks. They are indexed text, and the audit
+already fails a fixture whose indexed source has a line of the fix (see "The
+audit" below). The check described next is for the fixed segments, which can be
+from a file that is not indexed.
 
 *What the judge does not see:*
 
 - `fix.diff`, or a line that it adds. The audit makes sure of that for the source
   that is indexed, but a fix location or a frame can be in a file that is not. So
-  before anything is paid for, the run looks for the fix's lines in the segments
-  and in `expected_cause`, by the audit's rules, and stops with `LEAK to the
-  judge` if it finds one. Lines in `realistic_lines` are let through, and lines
+  before anything is paid for, the run looks for the fix's lines in the fixed
+  segments and in `expected_cause`, by the audit's rules, and stops with `LEAK to
+  the judge` if it finds one. Lines in `realistic_lines` are let through, and lines
   shorter than 20 characters are not searched for. The remedy is to drop the
   fixture, or to reword `expected_cause` if that is where the line is;
 - the URL or the text of the issue or the fix;
-- which explanation had RAG, the fixture's group, or what RAG retrieved.
+- which explanation had RAG, which chunk was in whose prompt, or the fixture's
+  group.
 
 *The two groups.* Results are split by the fixture's `fix_in_traceback`:
 
@@ -558,10 +596,12 @@ These are not groups A and B of the synthetic set, which are about whether the
 traceback gives away the cause. Do not compare one with the other.
 
 *The overlap split.* Each comparison is tagged by whether a chunk that RAG-on
-returned has a line in common with a span of the judge's source, by the rules in
-"Results split by overlap" in README.md. The judge can confirm more of what RAG-on
-says when both were shown the same source, so a RAG-on lead that is only there
-with overlap says less. A comparison without a retrieval record, for example
+returned has a line in common with a span of the fixed segments, by the rules in
+"Results split by overlap" in README.md. The added chunks do not count: with them,
+every comparison with retrieval would overlap. So the tag still says whether RAG
+found source around the fix or the failing function. It no longer says whether
+the judge could check what RAG-on took from its chunks, since it is shown those
+either way. A comparison without a retrieval record, for example
 because retrieval failed, is `unknown` and is counted apart.
 
 *Provisional, and reported apart.* The judge is not calibrated yet, so no
