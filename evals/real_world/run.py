@@ -47,6 +47,7 @@ from evals.real_world.judging import (  # noqa: E402
     GROUP_LABELS,
     OVERALL,
     JudgeSourceError,
+    ToJudge,
     check_no_fix_lines,
     describe_arms,
     judge_comparisons,
@@ -347,13 +348,13 @@ def rejudge(args, fixtures, checkouts_dir):
     if not has_contexts:
         print("The file does not say what the prompts carried: judging on the fixed source alone.")
     compared = {
-        comparison: (
-            [
+        comparison: ToJudge(
+            calls=[
                 relocate_retrieval(call, checkouts[call["fixture"]])
                 for call in part["calls"] if pair_of(call) in pairs[comparison]
             ],
-            recorded_positions(part),
-            pair_contexts(part["calls"]) if has_contexts else None,
+            positions=recorded_positions(part),
+            contexts=pair_contexts(part["calls"]) if has_contexts else None,
         )
         for comparison, part in parts.items()
     }
@@ -522,10 +523,12 @@ def main(
         "calls": calls,
     }
     if args.judge:
-        compared = {
-            comparison: (calls, {}, pair_contexts(comparison.calls_in(calls)))
-            for comparison in comparisons(args.arms)
-        }
+        compared = {}
+        for comparison in comparisons(args.arms):
+            own_calls = comparison.calls_in(calls)
+            compared[comparison] = ToJudge(
+                calls=own_calls, positions={}, contexts=pair_contexts(own_calls)
+            )
         judged, added = judge(fixtures, compared, segments, args, generator_seconds)
         results.update(**added, **_judged_results(judged, calls))
     return _finish(results, results_dir)

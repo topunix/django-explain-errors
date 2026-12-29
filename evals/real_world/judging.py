@@ -281,10 +281,14 @@ def judge_calls(
     return source_texts, tag_overlap(judgments, calls, segments_by_fixture)
 
 
+# What there is to judge of a comparison: its calls, and the other two as for
+# judge_calls().
+ToJudge = namedtuple("ToJudge", ["calls", "positions", "contexts"])
+
+
 def judge_comparisons(fixtures, compared, segments_by_fixture, concurrency, seed):
-    """Judge several comparisons. `compared` is {Comparison: (calls, positions,
-    contexts)}, the last two as for judge_calls(). Returns {Comparison: judgments},
-    each judgment with its "candidate" and "baseline".
+    """Judge several comparisons. `compared` is {Comparison: ToJudge}. Returns
+    {Comparison: judgments}, each judgment with its "candidate" and "baseline".
 
     The positions that are not settled are drawn from one generator, by comparison
     in the order of `compared`, then by fixture, then by run.
@@ -343,8 +347,8 @@ def tally(judgments, calls):
 
 
 def tally_retrieval(calls):
-    """Count the RAG-on calls where retrieval failed, which the package answers
-    from the traceback alone.
+    """Count the RAG-on calls where retrieval failed, whose prompt then has only the
+    traceback and, in an arm that pins source, the pins.
     """
     rag_on = [call for call in calls if call["rag_enabled"]]
     return {"failures": sum(call["retrieval"] is None for call in rag_on), "calls": len(rag_on)}
@@ -362,8 +366,13 @@ def describe_arms(calls):
             parts.append(f"{tally_retrieval(of_arm)['failures']} retrieval failures")
         latency = statistics.median(call["latency_seconds"] for call in of_arm)
         parts.append(f"median latency {latency:.2f}s")
-        for kind in ("prompt", "completion"):
-            counts = [n for n in (call[f"{kind}_tokens"] for call in of_arm) if n is not None]
-            mean = f"{statistics.mean(counts):.0f}" if counts else "not captured"
-            parts.append(f"mean {kind} tokens {mean}")
+        parts += [
+            f"mean {kind} tokens {_mean_tokens(of_arm, kind)}" for kind in ("prompt", "completion")
+        ]
         yield f"{arm}: {', '.join(parts)}"
+
+
+def _mean_tokens(calls, kind):
+    """The mean of the token counts that `calls` have, as text to print."""
+    counts = [call[f"{kind}_tokens"] for call in calls if call[f"{kind}_tokens"] is not None]
+    return f"{statistics.mean(counts):.0f}" if counts else "not captured"
