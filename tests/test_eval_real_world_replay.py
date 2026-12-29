@@ -7,6 +7,7 @@ import contextlib
 import hashlib
 import io
 import json
+import logging
 import os
 import random
 import subprocess
@@ -33,7 +34,12 @@ from evals.real_world.frames import (
 from evals.real_world.index import IndexBuildError, get_index, index_settings
 from evals.real_world.judging import judge_fixture
 from evals.real_world.loader import RealWorldFixture, diff_lines
-from evals.real_world.replay import build_exception, record_call, recorded_text
+from evals.real_world.replay import (
+    PIN_MAX_CHARS,
+    build_exception,
+    record_call,
+    recorded_text,
+)
 from evals.run import _git_sha, comparison_overlap
 from explain_errors.middleware import ExplainErrorsMiddleware
 from explain_errors.rag.indexer import MAX_CHUNK_CHARS
@@ -472,16 +478,145 @@ class PromptTest(ClientTestCase):
             "c2", [["src/shop/orders.py", 5, 6], ["src/shop/orders.py", 1, 2]]
         )
 
-    @requires_sqlite_vec
-    def test_pins_share_the_budget(self):
-        [(_, whole)] = self.call_arms("c2")
-        first = whole["context"][0]
-        budget = len(whole["traceback"]) + len("Relevant project source:\n\n" + self.rendered([first]))
-        [(prompt, record)] = self.call_arms("c2", EXPLAIN_ERRORS_RAG_MAX_PROMPT_CHARS=budget)
-        self.assertEqual(record["context"], [first])
-        self.assertTrue(prompt.endswith(first["text"] + "\n...(truncated)..."))
-        # Whether or not the prompt had room for it.
-        self.assertEqual(record["pinned"], whole["pinned"])
+    # The pins of arm c2, as text of the prompt.
+    TITLE_PIN = "def title(order):\n    return order.title.strip()"
+    TITLES_PIN = "def titles(orders):\n    return [title(order) for order in orders]"
+
+    def retrieving(self, *chunks):
+        """While active, `chunks` are what the package retrieves, as (path, start_line,
+        text), and there is no index.
+        """
+        chunks = [
+            {
+                "file_path": str(self.fetch() / path), "start_line": start,
+                "end_line": start + text.count("\n"), "chunk_text": text,
+            }
+            for path, start, text in chunks
+        ]
+        return self.without_index(return_value=chunks)
+
+    @contextlib.contextmanager
+    def without_index(self, **retrieval):
+        with patch("explain_errors.middleware.retrieve_chunks", **retrieval), patch.object(
+            self, "get_index", return_value=[SimpleNamespace(path="unused")]
+        ):
+            yield
+
+    def pins_section(self):
+        """What both pins of arm c2 are in the prompt, and how it begins."""
+        return "Relevant project source:\n\n" + self.rendered([
+            {"path": "src/shop/orders.py", "start_line": 5, "end_line": 6, "text": self.TITLE_PIN},
+            {"path": "src/shop/orders.py", "start_line": 1, "end_line": 2, "text": self.TITLES_PIN},
+        ])
+
+    def source_section(self, prompt, record):
+        """What `prompt` has after the traceback."""
+        before, traceback, section = prompt.partition(record["traceback"])
+        self.assertTrue(before and traceback)
+        return section
+
+    def test_the_retrieved_chunks_keep_the_room_of_arm_a(self):
+        heading = "\n\nRelevant project source:\n\n"
+        with self.retrieving(
+            ("src/shop/views.py", 1, "x = 1\ny = 2"), ("src/shop/models.py", 1, "z = 3\n" * 50)
+        ):
+            [(_, whole)] = self.call_arms("a")
+            # The budget starts at the heading, without the blank line before it.
+            first, both = (
+                len(heading) - 2 + len(self.rendered(whole["context"][:count])) for count in (1, 2)
+            )
+            # Not cut, cut in the second chunk's text, in its header, after the first
+            # chunk, in that one's header, and one character after the heading.
+            for budget in (6000, both - 20, first + 10, first, 40, 27):
+                with self.subTest(budget):
+                    (rag_prompt, rag), (prompt, record) = self.call_arms(
+                        "a", "c2",
+                        EXPLAIN_ERRORS_RAG_MAX_PROMPT_CHARS=len(whole["traceback"]) + budget,
+                    )
+                    retrieved = self.source_section(rag_prompt, rag)
+                    self.assertTrue(retrieved.startswith(heading))
+                    self.assertEqual(
+                        self.source_section(prompt, record),
+                        f"\n\n{self.pins_section()}\n\n{retrieved[len(heading):]}",
+                    )
+                    self.assertEqual(record["context"][2:], rag["context"])
+
+    def test_the_pins_when_the_retrieved_chunks_have_no_room(self):
+        with self.retrieving(("src/shop/views.py", 1, "x = 1")):
+            [(_, whole)] = self.call_arms("c2")
+            self.assertEqual(len(whole["context"]), 3)
+            # The traceback takes up everything, or leaves less than the heading.
+            for budget in (-100, 0, 1, 25, 26):
+                with self.subTest(budget):
+                    [(prompt, record)] = self.call_arms(
+                        "c2", EXPLAIN_ERRORS_RAG_MAX_PROMPT_CHARS=len(whole["traceback"]) + budget
+                    )
+                    self.assertEqual(
+                        self.source_section(prompt, record), f"\n\n{self.pins_section()}"
+                    )
+                    self.assertEqual(record["context"], whole["context"][:2])
+
+    def test_pins_are_cut_at_their_allowance(self):
+        note = "\n...(truncated)..."
+        section = self.pins_section()
+        first_end = section.index(self.TITLE_PIN) + len(self.TITLE_PIN)
+        second = section.index(self.TITLES_PIN)
+        with self.retrieving(
+            # Shares a line with the second pin.
+            ("src/shop/orders.py", 2, "    return [title(order) for order in orders]"),
+            ("src/shop/views.py", 1, "x = 1"),
+        ):
+            [(_, whole)] = self.call_arms("c2")
+            title, titles, retrieved = whole["context"]
+            for allowance, pins in (
+                (len(section), [title, titles]),
+                (second + 5, [title, {**titles, "text": "def t" + note}]),
+                # In the header of the second pin, right after the first, and in it.
+                (second - 5, [title]),
+                (first_end, [title]),
+                (first_end - 3, [{**title, "text": self.TITLE_PIN[:-3] + note}]),
+            ):
+                with self.subTest(allowance), patch(
+                    "evals.real_world.replay.PIN_MAX_CHARS", allowance
+                ):
+                    [(prompt, record)] = self.call_arms("c2")
+                    cut = section[:allowance] + (note if allowance < len(section) else "")
+                    self.assertEqual(
+                        self.source_section(prompt, record),
+                        f"\n\n{cut}\n\n{self.rendered([retrieved])}",
+                    )
+                    # In the order of the prompt. The chunk that shares a line with a pin
+                    # is left out whether or not that pin fit.
+                    self.assertEqual(record["context"], [*pins, retrieved])
+                    self.assertEqual(
+                        record["pinned"],
+                        [["src/shop/orders.py", 5, 6], ["src/shop/orders.py", 1, 2]],
+                    )
+
+    def test_pins_that_do_not_fit_are_left_out_of_the_prompt(self):
+        allowance = len("Relevant project source:\n\n") + 20
+        with self.retrieving(), patch("evals.real_world.replay.PIN_MAX_CHARS", allowance):
+            [(prompt, record)] = self.call_arms("c2")
+        self.assertNotIn(self.TITLE_PIN, prompt)
+        self.assertNotIn(self.TITLES_PIN, prompt)
+        self.assertEqual((record["context"], len(record["pinned"])), ([], 2))
+
+    def test_the_allowance(self):
+        self.assertEqual(PIN_MAX_CHARS, 6000)
+
+    def test_the_pins_alone_when_nothing_was_retrieved(self):
+        for retrieval in ({"side_effect": RuntimeError("no luck")}, {"return_value": []}):
+            with self.subTest(retrieval), self.without_index(**retrieval):
+                logger = logging.getLogger("evals.real_world.replay")
+                with patch.object(logger, "warning"):
+                    [(prompt, record)] = self.call_arms("c2")
+                self.assertEqual(
+                    self.source_section(prompt, record), f"\n\n{self.pins_section()}"
+                )
+                self.assertEqual(
+                    [chunk["text"] for chunk in record["context"]],
+                    [self.TITLE_PIN, self.TITLES_PIN],
+                )
 
     def test_the_pins_are_kept_when_retrieval_fails(self):
         with patch(

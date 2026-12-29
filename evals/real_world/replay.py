@@ -8,7 +8,7 @@ No code from the checkout is imported or run.
 import logging
 import sys
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from types import SimpleNamespace, TracebackType
 from unittest.mock import patch
@@ -23,6 +23,14 @@ logger = logging.getLogger(__name__)
 
 # The arms that pin source, and what they pin.
 PINS = {"c1": innermost_pins, "c2": every_frame_pins}
+
+# The most characters of the prompt that the pins of a call can take up, all
+# together, with the section's heading and their own headers. The package's note of
+# a cut comes on top. What is retrieved has its own limit, that of the package.
+PIN_MAX_CHARS = 6000
+
+# How the package begins the section.
+SOURCE_HEADING = "Relevant project source:\n\n"
 
 
 def arm_pins(arm, mapped, checkout):
@@ -90,29 +98,20 @@ def _file_for_truncation(frame, path):
 
 
 @contextmanager
-def pinned_first(pins):
-    """While active, the middleware gets `pins` and then what the package retrieves,
-    without the chunks that have a line of a pin. If retrieval fails, it gets the
-    pins alone. Without pins, nothing is changed.
+def surviving_retrieval_failure():
+    """While active, the middleware gets no chunks if retrieval fails, and so goes on
+    to format the source section, which it would otherwise leave out.
     """
-    if not pins:
-        yield
-        return
     from explain_errors import middleware
 
     package_retrieve = middleware.retrieve_chunks
-    pinned = [_span(pin) for pin in pins]
 
     def retrieve(exception):
         try:
-            retrieved = package_retrieve(exception)
+            return package_retrieve(exception)
         except Exception as exc:  # as in the middleware, which would drop the pins too
             logger.warning("RAG retrieval failed, falling back to the pins: %s", exc)
-            retrieved = []
-        return pins + [
-            chunk for chunk in retrieved
-            if not any(spans_intersect(_span(chunk), span) for span in pinned)
-        ]
+            return []
 
     with patch.object(middleware, "retrieve_chunks", retrieve):
         yield
@@ -122,22 +121,56 @@ def _span(chunk):
     return chunk["file_path"], chunk["start_line"], chunk["end_line"]
 
 
+def without_pinned(retrieved, pins):
+    """The `retrieved` chunks that share no file and line with any of `pins`."""
+    pinned = [_span(pin) for pin in pins]
+    return [
+        chunk for chunk in retrieved
+        if not any(spans_intersect(_span(chunk), span) for span in pinned)
+    ]
+
+
+def format_pins_and_chunks(pins, chunks, max_chars):
+    """The source section with `pins`, cut at PIN_MAX_CHARS, and then `chunks`, cut
+    where the package cuts them if they are alone in a section of `max_chars`.
+    """
+    section = format_chunks_for_prompt(pins, PIN_MAX_CHARS)
+    if max_chars > len(SOURCE_HEADING):  # else the cut is in the heading
+        retrieved = format_chunks_for_prompt(chunks, max_chars)[len(SOURCE_HEADING):]
+        if retrieved:
+            section += f"\n\n{retrieved}"
+    return section
+
+
 def explain(middleware, fixture, mapped, checkout, exception, pins=()):
     """The explanation of `exception`, or None if the model gave none, and the
     chunks that the prompt for it carried (see carried_chunks()), `pins` first.
+    Without pins, the prompt is the package's own.
     """
-    with recorded_text(fixture, mapped), pinned_first(pins), patch(
-        "explain_errors.middleware.format_chunks_for_prompt", wraps=format_chunks_for_prompt
-    ) as formatting:
-        prompt = middleware._build_prompt(exception)
+    parts = []  # the chunks of the source section and their limit, pins first
+
+    def format_section(retrieved, max_chars):
+        chunks = without_pinned(retrieved, pins)
+        parts.extend([(pins, PIN_MAX_CHARS), (chunks, max_chars)])
+        if not pins:
+            return format_chunks_for_prompt(chunks, max_chars)
+        return format_pins_and_chunks(pins, chunks, max_chars)
+
     # Not called if RAG is off, or if retrieval failed and there are no pins.
-    context = list(carried_chunks(*formatting.call_args.args, checkout)) if formatting.called else []
+    formatting = patch("explain_errors.middleware.format_chunks_for_prompt", format_section)
+    retrieval = surviving_retrieval_failure() if pins else nullcontext()
+    with recorded_text(fixture, mapped), retrieval, formatting:
+        prompt = middleware._build_prompt(exception)
+    # Not in format_section(), where the middleware would catch an error in it.
+    context = [
+        carried for chunks, limit in parts for carried in carried_chunks(chunks, limit, checkout)
+    ]
     return middleware._generate_explanation(prompt), context
 
 
 def carried_chunks(chunks, max_chars, checkout):
     """Yield, for each of `chunks` with text in the section that the package
-    makes of them, its path in the checkout, its lines and that text. The section
+    makes of them alone, its path in the checkout, its lines and that text. The section
     is cut at `max_chars`. The text of a chunk that is cut there ends as the
     section does, with the package's own note of it, and later ones are left out.
     """
