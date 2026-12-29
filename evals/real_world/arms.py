@@ -57,8 +57,7 @@ DEFAULT_COMPARISON = Comparison(RAG, OFF)
 
 def comparisons(arms):
     """A Comparison of each of `arms` but the first with the first, the baseline."""
-    baseline, *candidates = arms
-    return [Comparison(candidate, baseline) for candidate in candidates]
+    return [Comparison(candidate, arms[0]) for candidate in arms[1:]]
 
 
 def arm_of(call):

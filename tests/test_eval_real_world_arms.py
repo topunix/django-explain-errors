@@ -52,6 +52,7 @@ class ArmsTest(unittest.TestCase):
         self.assertEqual(comparisons(["off", "a"]), [("a", "off")])
         self.assertEqual(comparisons(["a", "c1", "c2"]), [("c1", "a"), ("c2", "a")])
         self.assertEqual(comparisons(["a"]), [])
+        self.assertEqual(comparisons([]), [])
 
     def test_the_arms_of_a_file(self):
         calls = [call(arm, fixture=fixture) for fixture in "fg" for arm in ("c2", "off", "a")]

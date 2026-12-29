@@ -67,6 +67,7 @@ from evals.real_world.rejudge import (  # noqa: E402
     recorded_fixtures,
     recorded_positions,
     relocate_retrieval,
+    saved_comparisons,
 )
 from evals.real_world.replay import arm_pins, build_exception, record_call  # noqa: E402
 from evals.run import (  # noqa: E402
@@ -320,10 +321,11 @@ def rejudge(args, fixtures, checkouts_dir):
     RejudgeError, FetchError or JudgeSourceError before anything is paid for.
     """
     saved = load_results(args.rejudge)
-    if arms_of(saved["calls"]) != DEFAULT_ARMS:
-        raise RejudgeError(f"{args.rejudge} has other arms than {','.join(DEFAULT_ARMS)}")
-    pairs = pairs_to_judge(saved, args.rejudge_all)
-    if not pairs:
+    parts = saved_comparisons(saved)
+    pairs = {
+        comparison: pairs_to_judge(part, args.rejudge_all) for comparison, part in parts.items()
+    }
+    if not any(pairs.values()):
         print(f"Every pair in {args.rejudge} has a verdict or lacks an explanation. Nothing to do.")
         return None
     fixtures = recorded_fixtures(saved, fixtures)
@@ -341,23 +343,31 @@ def rejudge(args, fixtures, checkouts_dir):
     check_judge_sources(saved, judge_sources)
 
     checkouts = {one.fixture.name: one.checkout for one in prepared}
-    calls = [
-        relocate_retrieval(call, checkouts[call["fixture"]])
-        for call in saved["calls"] if pair_of(call) in pairs
-    ]
-    contexts = pair_contexts(saved["calls"])
-    if contexts is None:
+    has_contexts = pair_contexts(saved["calls"]) is not None
+    if not has_contexts:
         print("The file does not say what the prompts carried: judging on the fixed source alone.")
+    compared = {
+        comparison: (
+            [
+                relocate_retrieval(call, checkouts[call["fixture"]])
+                for call in part["calls"] if pair_of(call) in pairs[comparison]
+            ],
+            recorded_positions(part),
+            pair_contexts(part["calls"]) if has_contexts else None,
+        )
+        for comparison, part in parts.items()
+    }
     # Nothing is explained here. A file made with --no-judge has no timing.
     generator_seconds = saved.get("timing", {}).get("generator_seconds", 0.0)
-    [comparison] = comparisons(DEFAULT_ARMS)
-    judged, added = judge(
-        fixtures, {comparison: (calls, recorded_positions(saved), contexts)}, segments, args,
-        generator_seconds,
+    judged, added = judge(fixtures, compared, segments, args, generator_seconds)
+    merged = {
+        comparison: merge_judgments(part, judged[comparison]) for comparison, part in parts.items()
+    }
+    count = sum(
+        not judgment.get("judgment_skipped")
+        for judgments in judged.values() for judgment in judgments
     )
-    judgments = merge_judgments(saved, judged[comparison])
-    count = sum(not judgment.get("judgment_skipped") for judgment in judged[comparison])
-    print(f"Judged {count} of the {len(judgments)} pairs in {args.rejudge}")
+    print(f"Judged {count} of the {sum(map(len, merged.values()))} pairs in {args.rejudge}")
     return {
         **saved,
         **added,
@@ -365,7 +375,7 @@ def rejudge(args, fixtures, checkouts_dir):
         # the recorded retrievals are from.
         "seed": saved.get("seed", args.seed),
         "judge_sources": saved.get("judge_sources", judge_sources),
-        **_judged_results({comparison: judgments}, saved["calls"]),
+        **_judged_results(merged, saved["calls"]),
         "rejudged_from": {
             "file": Path(args.rejudge).name,
             "timestamp": saved["timestamp"],

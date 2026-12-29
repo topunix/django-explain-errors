@@ -8,6 +8,8 @@ evals/README.md.
 import json
 from pathlib import Path
 
+from evals.real_world.arms import arms_of, comparisons
+
 
 class RejudgeError(Exception):
     """The file cannot be judged again."""
@@ -24,8 +26,23 @@ def load_results(path):
     return results
 
 
+def saved_comparisons(saved):
+    """{Comparison: the "calls" and the "judgments" of it in `saved`}. The functions
+    below that take a results file as `saved`, and go by pairs, take one of these.
+    """
+    return {
+        comparison: {
+            "calls": comparison.calls_in(saved["calls"]),
+            "judgments": comparison.judgments_in(saved.get("judgments", [])),
+        }
+        for comparison in comparisons(arms_of(saved["calls"]))
+    }
+
+
 def pair_of(record):
-    """What a judgment and the two calls it compares have in common."""
+    """What a judgment and the two calls it compares have in common, within one
+    comparison of arms.
+    """
     return record["fixture"], record["run_index"]
 
 

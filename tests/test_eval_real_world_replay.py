@@ -1264,6 +1264,107 @@ class RejudgeTest(RejudgeTestCase):
         self.assertEqual(self.results(), [])
 
 
+class RejudgeArmsTest(RejudgeTestCase):
+
+    ARMS = ("--arms", "a,c1,c2", "--seed", "7")
+
+    def test_only_the_failures_of_each_comparison(self):
+        # Of eight pairs, four per comparison.
+        saved = self.save_run(*self.ARMS, EVAL_E2E_JUDGE_FAILURES="1,4,6")
+        prompts = self.judge_prompts()
+        data, output = self.rejudge("--seed", "8")
+        self.assertEqual(self.judge_prompts(), [prompts[number] for number in (1, 4, 6)])
+        for number, (old, new) in enumerate(zip(saved["judgments"], data["judgments"])):
+            if number in (1, 4, 6):
+                self.assertTrue(old["judge_failure"])
+                self.assertFalse(new["judge_failure"])
+                self.assertIs(new["rejudged"], True)
+                for key in (
+                    "candidate", "baseline", "fixture", "run_index", "rag_on_is_a", "source_added",
+                    "overlap",
+                ):
+                    self.assertEqual(new[key], old[key])
+            else:
+                self.assertEqual(json.dumps(new), json.dumps(old))
+        self.assertEqual(len(data["judgments"]), 8)
+        self.assertEqual(
+            [(key, tallies["judge_failures"]) for key, tallies in saved["tallies"].items()],
+            [("c1_vs_a", 1), ("c2_vs_a", 2)],
+        )
+        for key in saved["tallies"]:
+            tallies = data["tallies"][key]
+            self.assertEqual(tallies["judge_failures"], 0)
+            self.assertEqual(sum(tallies["wins_by_group"]["overall"].values()), 4)
+        self.assertEqual(data["calls"], saved["calls"])
+        self.assertEqual(data["rejudged_from"]["rejudged"], 3)
+        self.assertIn(f"Judged 3 of the 8 pairs in {self.saved_path}", output)
+        self.assertIn("== Arm c2 against arm a, the baseline ==", output)
+
+    def test_a_file_without_judgments(self):
+        self.save_run(*self.ARMS)
+        judged_at_once = json.loads(self.saved_path.read_text(encoding="utf-8"))
+        prompts = self.judge_prompts()
+        saved = dict(judged_at_once)
+        for key in ("judgments", "tallies", "judge_model", "judge_sources", "seed", "timing"):
+            del saved[key]
+        self.save(saved)
+        data, _ = self.rejudge("--seed", "7")
+        self.assertEqual(self.judge_prompts(), prompts)
+        self.assertEqual(data["tallies"], judged_at_once["tallies"])
+        self.assertEqual(
+            data["judgments"],
+            [{**judgment, "rejudged": True} for judgment in judged_at_once["judgments"]],
+        )
+
+    def test_one_call_without_its_context(self):
+        saved = self.save_run(*self.ARMS)
+        # Of the baseline, and it goes for the pairs of the other fixture too.
+        del saved["calls"][0]["context"]
+        self.assertEqual(saved["calls"][0]["arm"], "a")
+        self.save(saved)
+        data, output = self.rejudge("--rejudge-all")
+        self.assertEqual([j["source_added"] for j in data["judgments"]], [[]] * 8)
+        self.assertIn("judging on the fixed source alone.", output)
+
+    def test_what_stops_it(self):
+        self.save_run(*self.ARMS, EVAL_E2E_JUDGE_FAILURES="6")
+        self.assert_refused(
+            "judged by judge-test-model, but EVAL_JUDGE_MODEL is another-judge",
+            EVAL_JUDGE_MODEL="another-judge",
+        )
+        saved = json.loads(self.saved_path.read_text(encoding="utf-8"))
+        saved["judge_sources"]["acme_no_orders"]["sha256"] = "0"
+        self.save(saved)
+        self.assert_refused("acme_no_orders: the source for the judge is not what it was")
+
+    def test_a_file_from_before_the_arms_were_recorded(self):
+        saved = self.save_run("--seed", "7", EVAL_E2E_JUDGE_FAILURES="0,2")
+        judged = {}
+        for with_arms in (True, False):
+            if not with_arms:
+                for record in saved["calls"] + saved["judgments"]:
+                    for key in ("arm", "candidate", "baseline"):
+                        record.pop(key, None)
+                self.save(saved)
+            data, output = self.rejudge()
+            judged[with_arms] = data, self.judge_prompts(), output.partition("Judged ")[2]
+            for path in self.results():
+                path.unlink()
+        (new, new_prompts, _), (old, old_prompts, old_output) = judged[True], judged[False]
+        self.assertEqual(len(old_prompts), 2)
+        self.assertEqual(old_prompts, new_prompts)
+        self.assertEqual(old["tallies"], new["tallies"])
+        self.assertEqual(old["calls"], saved["calls"])
+        # One comparison, of a against off. What is kept stays as it is.
+        self.assertEqual(
+            [(j.get("candidate"), j.get("baseline")) for j in old["judgments"]],
+            [("a", "off"), (None, None)] * 2,
+        )
+        self.assertEqual(old["judgments"][1::2], saved["judgments"][1::2])
+        self.assertEqual(old["judgments"][::2], new["judgments"][::2])
+        self.assertIn("Group overall: RAG-on ", old_output)
+
+
 class RejudgeRefusedTest(RejudgeTestCase):
 
     def test_what_stops_it(self):
