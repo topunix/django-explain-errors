@@ -180,7 +180,12 @@ def _check_no_fix_lines(fixture, segments):
 
 
 def pair_contexts(calls):
-    """{pair: the chunks in the prompts of its two calls}, by pair_of()."""
+    """{pair: the chunks in the prompts of its two calls}, by pair_of(). None if
+    any RAG-on call has no "context", as in a file from before it was recorded: the
+    pairs of one file are all judged with it or all without.
+    """
+    if any(call["rag_enabled"] and "context" not in call for call in calls):
+        return None
     contexts = defaultdict(list)
     for call in calls:
         contexts[pair_of(call)] += call.get("context", [])

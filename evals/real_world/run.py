@@ -307,9 +307,14 @@ def rejudge(args, fixtures, checkouts_dir):
         relocate_retrieval(call, checkouts[call["fixture"]])
         for call in saved["calls"] if pair_of(call) in pairs
     ]
+    contexts = pair_contexts(saved["calls"])
+    if contexts is None:
+        print("The file does not say what the prompts carried: judging on the fixed source alone.")
     # Nothing is explained here. A file made with --no-judge has no timing.
     generator_seconds = saved.get("timing", {}).get("generator_seconds", 0.0)
-    judged = judge(fixtures, calls, segments, args, generator_seconds, recorded_positions(saved))
+    judged = judge(
+        fixtures, calls, segments, args, generator_seconds, recorded_positions(saved), contexts
+    )
     judgments = merge_judgments(saved, judged["judgments"])
     count = sum(not judgment.get("judgment_skipped") for judgment in judged["judgments"])
     print(f"Judged {count} of the {len(judgments)} pairs in {args.rejudge}")

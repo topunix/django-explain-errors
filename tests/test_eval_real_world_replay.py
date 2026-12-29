@@ -20,6 +20,7 @@ from unittest.mock import patch
 
 from django.test import override_settings
 
+from evals.judge import build_judge_prompt
 from evals.real_world import index as index_module
 from evals.real_world import rejudge
 from evals.real_world import run as run_module
@@ -30,6 +31,7 @@ from evals.real_world.frames import (
     map_frames,
 )
 from evals.real_world.index import IndexBuildError, get_index, index_settings
+from evals.real_world.judging import judge_fixture
 from evals.real_world.loader import RealWorldFixture, diff_lines
 from evals.real_world.replay import build_exception, record_call, recorded_text
 from evals.run import _git_sha, comparison_overlap
@@ -997,6 +999,58 @@ class RejudgeTest(RejudgeTestCase):
             [j["overlap"] for j in data["judgments"]], [j["overlap"] for j in here["judgments"]]
         )
         self.assertIn("overlap", [j["overlap"] for j in data["judgments"]])
+
+    FIXED_SOURCE_LINE = "judging on the fixed source alone."
+
+    def test_the_source_is_that_of_the_run(self):
+        saved = self.save_run("--seed", "7")
+        prompts = self.judge_prompts()
+        self.assertTrue(all(judgment["source_added"] for judgment in saved["judgments"]))
+        # The context is all it takes, not the record of what was retrieved.
+        for call in saved["calls"]:
+            if call["rag_enabled"]:
+                call["retrieval"] = None
+        self.save(saved)
+
+        data, output = self.rejudge("--rejudge-all")
+
+        self.assertEqual(self.judge_prompts(), prompts)
+        self.assertEqual(
+            [j["source_added"] for j in data["judgments"]],
+            [j["source_added"] for j in saved["judgments"]],
+        )
+        self.assertNotIn(self.FIXED_SOURCE_LINE, output)
+
+    def test_a_file_from_before_the_context_was_recorded(self):
+        saved = self.save_run("--seed", "7")
+        for judgment in saved["judgments"]:
+            del judgment["source_added"]
+        expected = [
+            build_judge_prompt(
+                TRACEBACK,
+                judge_fixture(self.fixture(expected_fix_locations=locations)),
+                saved["judge_sources"][name]["text"],
+                "Mocked explanation.", "Mocked explanation.",
+            )
+            for name, locations in (
+                ("acme_no_orders", FIXTURE["expected_fix_locations"]),
+                ("acme_other_file", ["src/shop/models.py:Order"]),
+            )
+            for _ in range(2)
+        ]
+        rag_on = [call for call in saved["calls"] if call["rag_enabled"]]
+        # Without it in one call, the others' is not used either.
+        for calls in (rag_on[:1], rag_on[1:]):
+            for call in calls:
+                del call["context"]
+            self.save(saved)
+            with self.subTest(without=len(calls)):
+                data, output = self.rejudge("--rejudge-all")
+                self.assertEqual(self.judge_prompts(), expected)
+                self.assertEqual([j["source_added"] for j in data["judgments"]], [[]] * 4)
+                self.assertEqual(output.count(self.FIXED_SOURCE_LINE), 1)
+            for path in self.results():
+                path.unlink()
 
     def test_nothing_to_judge(self):
         self.save_run()
