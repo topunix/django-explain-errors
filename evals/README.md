@@ -351,12 +351,23 @@ python evals/real_world/run.py --runs 3
 ```
 
 For each fixture this fetches and audits the source, builds its index, and
-explains the recorded traceback `N` times without RAG and `N` times with it. Then
-the judge compares the two explanations of each pair. A `LEAK` or `INVALID`
-finding stops the run before anything is paid for, and so do missing credentials.
-The project's code is never run. With no fixtures, it says so and exits.
+explains the recorded traceback `N` times in each arm, by default without RAG
+and with it. Then the judge compares the two explanations of each pair. A `LEAK`
+or `INVALID` finding stops the run before anything is paid for, and so do
+missing credentials. The project's code is never run. With no fixtures, it says
+so and exits.
 
-- `--runs N`: default 1.
+- `--runs N`: calls per fixture and arm, default 1.
+- `--arms LIST`: the arms to run, comma-separated and without spaces, default
+  `off,a`. The first one is the baseline, and each of the others is judged against
+  it. For example, `--arms a,c1,c2` compares `c1` with `a` and `c2` with `a`. A
+  single arm needs `--no-judge`.
+  - `off`: without RAG.
+  - `a`: RAG as shipped.
+  - `c1`: `a`, plus the pinned source of the innermost project frame.
+  - `c2`: `a`, plus the pinned source of every project frame.
+
+  What is pinned, and where in the prompt, is under "The arms" in METHODOLOGY.md.
 - `--fixture NAME`: only this fixture. Repeatable.
 - `--allow-index-cost`: build an index even if its estimated cost is above $0.10.
 - `--no-judge`: only explain. No judge credentials are needed.
@@ -375,7 +386,7 @@ It writes `evals/results/real-world-<timestamp>.json` (git-ignored):
 | `fixture_set` | Always `"real_world"`. |
 | `git_sha`, `generator_model`, `embedding_model`, `runs`, `timestamp` | As in the synthetic results file. |
 | `fixtures` | By name: `repo_url`; `commit`, the source used; `frames`, how many there are and are `mapped` to the source, and which are `unmapped`; `line_drift`, how many recorded lines match the source, and the `mismatches`; `index`, its size, estimated cost and whether it was reused. |
-| `calls` | One per call, with the fields of the synthetic file except `group` and `status_code`. RAG-on calls also have `context`, described below. |
+| `calls` | One per call, with the fields of the synthetic file except `group` and `status_code`. Each also has its `arm`. `rag_enabled` is true in every arm but `off`, and those calls also have `context`. Calls of `c1` and `c2` have `pinned`. Both are described below. |
 
 Unless it was run with `--no-judge`, the file also has:
 
@@ -383,9 +394,14 @@ Unless it was run with `--no-judge`, the file also has:
 |---|---|
 | `judge_model`, `seed`, `timing` | As in the synthetic results file. |
 | `judge_sources` | As in the synthetic results file, but only the fixed segments of each fixture's source, without the retrieved context that a comparison adds to them. |
-| `judgments` | One per pair of calls, as in the synthetic file, `overlap` included, which is worked out from the fixed segments alone. `group` is `fix_in_traceback` or `fix_outside_traceback`. Each also has `source_added`, described below. |
-| `tallies` | The counts below. |
+| `judgments` | One per pair of calls, as in the synthetic file, `overlap` included, which is worked out from the fixed segments alone. `group` is `fix_in_traceback` or `fix_outside_traceback`. Each also has `candidate` and `baseline`, the arms it compares, and `source_added`, described below. With more than one comparison, all judgments of the first come before those of the second, and so on. |
+| `tallies` | The counts below. If there is more than one comparison, an object with these counts for each, by a key that names both arms: `c1_vs_a`, `c2_vs_a`. |
 | `rejudged_from` | Only in a file that `--rejudge` wrote. See [Judging a saved file again](#judging-a-saved-file-again). |
+
+In judgments and tallies, `rag_on` is the candidate arm and `rag_off` is the
+baseline, whether or not they had RAG (`rag_on_is_a`, `winner_side`,
+`generation_failed_sides`). In the default comparison, `a` against `off`, that is
+what the names say.
 
 | Field of `tallies` | Meaning |
 |---|---|
@@ -393,17 +409,21 @@ Unless it was run with `--no-judge`, the file also has:
 | `overlap_split` | `by_group`, the same split as the synthetic file's, and `unknown`, the comparisons it leaves out. |
 | `skipped_pairs` | Pairs that were not judged because a call had no explanation. |
 | `judge_failures`, `judge_retries`, `judge_in_flight_retries` | Comparisons without a usable verdict, repeated judge requests, and those of them that waited for the in-flight budget. |
-| `generation` | `failures` out of `calls` that gave no explanation. |
-| `retrieval` | `failures` out of the RAG-on `calls` in which retrieval failed, so that the traceback was all the model had. |
+| `generation` | `failures` out of `calls` that gave no explanation, both arms of the comparison together. |
+| `retrieval` | `failures` out of the RAG-on `calls` of both arms in which retrieval failed, so that the model had the traceback alone, or in `c1` and `c2` the traceback and the pins. |
 
-Two fields say what the retrieved context was. Files written before them lack both:
+These fields say what the retrieved context was. Files written before them lack them:
 
-- Call `context` (RAG-on calls only): the chunks whose text was in the
+- Call `pinned` (`c1` and `c2` only): `[path, start_line, end_line]` for each pin of
+  the arm, with `path` relative to the checkout, in the order of the prompt. It is
+  empty if there was nothing to pin. A pin that did not fit in the prompt is listed
+  here, but not in `context`.
+- Call `context` (RAG-on calls only): the pins and retrieved chunks whose text was in the
   generator's prompt, in the order of the prompt, each with `path` (relative to
   the checkout), `start_line`, `end_line` and `text`. `text` is what the prompt
   carried. If the prompt budget cut the chunk, it ends as the prompt did, with the
-  package's `...(truncated)...`. A chunk that did not fit is not listed. The list
-  is empty if retrieval failed or returned nothing.
+  package's `...(truncated)...`. A chunk that did not fit is not listed. Without
+  pins, the list is empty if retrieval failed or returned nothing.
 - Judgment `source_added`: `[path, start_line, end_line]` for each chunk that the
   judge's source for this comparison has besides the fixed segments, or `[]`. Like
   `overlap`, a skipped pair has it too, though the judge was not asked.
@@ -414,6 +434,19 @@ the results file is written.
 The printed summary has the same counts, after a line per fixture with how many
 frames were mapped and how many recorded lines have drifted. It is laid out like
 the synthetic one (see [Reading the summary](#reading-the-summary)).
+
+With other arms than `off,a`, the summary names the arms instead of RAG-on and
+RAG-off, and has these parts:
+
+- `By arm`: a line for each arm with its calls, generation failures, retrieval
+  failures (not for `off`), median latency, and mean prompt and completion tokens.
+  The means are over the calls that reported token usage.
+- One summary per comparison, under `== Arm c1 against arm a, the baseline ==`. The
+  baseline's calls, tokens and cost are in each of them, so do not add them up.
+- The wall-clock time of the whole run, once.
+
+If there are several comparisons and any of them has judge failures, a
+`JUDGE FAILURES` line for all of them together comes before the first summary.
 
 These numbers are provisional, because the judge is not calibrated yet, and are
 reported apart from the synthetic set's. What the judge is shown, what the two
@@ -428,11 +461,12 @@ these inputs:
 | Input | Default | Harness flag |
 |---|---|---|
 | `runs` | `3` | `--runs` |
+| `arms` | empty (the harness default, `off,a`) | `--arms`, passed only when set. Must be names separated by commas, without spaces. |
 | `fixture` | empty (all fixtures) | `--fixture`, passed only when set. One fixture name. |
 | `seed` | empty (unseeded) | `--seed`, passed only when set. Must be an integer. |
 | `judge_concurrency` | empty (the harness default, 8) | `--judge-concurrency`, passed only when set. Must be a positive integer. |
 | `generator_model` | empty (default `gpt-6-luna`) | `OPENAI_MODEL` env var. |
-| `rejudge_run_id` | empty (a new run) | `--rejudge`, on the results file of that run of this workflow. The number in the run page's URL. `runs`, `fixture` and `generator_model` are ignored then. |
+| `rejudge_run_id` | empty (a new run) | `--rejudge`, on the results file of that run of this workflow. The number in the run page's URL. `runs`, `arms`, `fixture` and `generator_model` are ignored then. |
 | `rejudge_all` | `false` | `--rejudge-all`. Needs `rejudge_run_id`. |
 
 The summary is on the run page, and the results file is in the
@@ -465,12 +499,16 @@ only the judge is paid for.
 - The judge is shown what it would be in a run that made this file: the fixture's
   fixed segments and the `context` saved with the pair's calls. Nothing is
   retrieved again.
+- The arms are those of the file. Each comparison is judged by the rules above, on
+  its own pairs. A file without `arm` on its calls has the arms `off` and `a`, and
+  one comparison. The judgments it has are kept without `candidate` and `baseline`,
+  and new ones have them.
 - If the RAG-on calls have no `context`, because the file is from before it was
   recorded, the judge is shown the fixed segments alone, and a line of the output
   says so. If even one lacks it, that goes for every pair, so that one file never
   mixes the two.
-- `--runs`, `--fixture`, `--no-judge` and `--allow-index-cost` cannot be used
-  with it.
+- `--runs`, `--arms`, `--fixture`, `--no-judge` and `--allow-index-cost` cannot be
+  used with it.
 
 It stops before anything is paid for if the new judgments would not be comparable
 with the ones in the file:
@@ -985,6 +1023,16 @@ then dropped by the one-chunk-per-file dedup. "Ranking miss" means a matching
 chunk was among the recorded candidates, and all of them ranked below the cut.
 "Recall miss" means no recorded candidate matched. A call whose retrieval was not
 recorded, or whose paths cannot be matched to the source, counts as "no record".
+
+Each arm with RAG has a report of its own, under a heading with its name. For `c1`
+and `c2` there is one more state, before the others: "pinned" means that a pin of the
+call shares a file and a line with the location. A call whose retrieval failed can
+be "pinned" too. Pins and retrieved chunks are counted from the call's records,
+whether or not the prompt budget had room for them. "Retrieved" is what the
+package's own record says: in `c1` and `c2`, a returned chunk that overlaps with a pin
+is left out of the prompt and still counts, so for these arms "retrieved" does not
+prove that the model saw it. The call's `context` does. A file without arms has one
+report, without headings.
 
 ### Limits
 

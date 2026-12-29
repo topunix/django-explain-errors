@@ -5,6 +5,7 @@ That code takes a live exception. build_exception() makes one that has the
 recorded frames, and recorded_text() has the package format it as it was recorded.
 No code from the checkout is imported or run.
 """
+import logging
 import sys
 import time
 from contextlib import contextmanager
@@ -12,9 +13,21 @@ from pathlib import Path
 from types import SimpleNamespace, TracebackType
 from unittest.mock import patch
 
+from evals.real_world.arms import OFF
+from evals.real_world.pins import every_frame_pins, innermost_pins
 from evals.real_world.tracebacks import is_library_file, parse_traceback
-from evals.run import _capture_call, is_generation_failure
+from evals.run import _capture_call, is_generation_failure, spans_intersect
 from explain_errors.rag.retriever import format_chunks_for_prompt
+
+logger = logging.getLogger(__name__)
+
+# The arms that pin source, and what they pin.
+PINS = {"c1": innermost_pins, "c2": every_frame_pins}
+
+
+def arm_pins(arm, mapped, checkout):
+    """The chunks that `arm` puts in the prompt ahead of what is retrieved."""
+    return PINS[arm](mapped, checkout) if arm in PINS else []
 
 
 def build_exception(fixture, mapped, checkout):
@@ -76,15 +89,48 @@ def _file_for_truncation(frame, path):
     return "site-packages" if is_library_file(frame.file) else frame.file
 
 
-def explain(middleware, fixture, mapped, checkout, exception):
-    """The explanation of `exception`, or None if the model gave none, and the
-    retrieved chunks that the prompt for it carried (see carried_chunks()).
+@contextmanager
+def pinned_first(pins):
+    """While active, the middleware gets `pins` and then what the package retrieves,
+    without the chunks that have a line of a pin. If retrieval fails, it gets the
+    pins alone. Without pins, nothing is changed.
     """
-    with recorded_text(fixture, mapped), patch(
+    if not pins:
+        yield
+        return
+    from explain_errors import middleware
+
+    package_retrieve = middleware.retrieve_chunks
+    pinned = [_span(pin) for pin in pins]
+
+    def retrieve(exception):
+        try:
+            retrieved = package_retrieve(exception)
+        except Exception as exc:  # as in the middleware, which would drop the pins too
+            logger.warning("RAG retrieval failed, falling back to the pins: %s", exc)
+            retrieved = []
+        return pins + [
+            chunk for chunk in retrieved
+            if not any(spans_intersect(_span(chunk), span) for span in pinned)
+        ]
+
+    with patch.object(middleware, "retrieve_chunks", retrieve):
+        yield
+
+
+def _span(chunk):
+    return chunk["file_path"], chunk["start_line"], chunk["end_line"]
+
+
+def explain(middleware, fixture, mapped, checkout, exception, pins=()):
+    """The explanation of `exception`, or None if the model gave none, and the
+    chunks that the prompt for it carried (see carried_chunks()), `pins` first.
+    """
+    with recorded_text(fixture, mapped), pinned_first(pins), patch(
         "explain_errors.middleware.format_chunks_for_prompt", wraps=format_chunks_for_prompt
     ) as formatting:
         prompt = middleware._build_prompt(exception)
-    # Not called if RAG is off or retrieval failed.
+    # Not called if RAG is off, or if retrieval failed and there are no pins.
     context = list(carried_chunks(*formatting.call_args.args, checkout)) if formatting.called else []
     return middleware._generate_explanation(prompt), context
 
@@ -103,26 +149,33 @@ def carried_chunks(chunks, max_chars, checkout):
         if start >= max_chars:
             return
         yield {
-            "path": Path(chunk["file_path"]).relative_to(checkout).as_posix(),
+            "path": _relative_path(chunk, checkout),
             "start_line": chunk["start_line"],
             "end_line": chunk["end_line"],
             "text": section[start:end] if end <= max_chars else section[start:],
         }
 
 
-def record_call(middleware, fixture, mapped, checkout, exception, rag_enabled, run_index):
-    """Explain `exception` once, under the current settings. Returns the fields
-    that evals/run.py records for a call, except for "group" and "status_code":
-    there is no request here. A RAG-on call also has "context", the chunks that
-    its prompt carried.
+def _relative_path(chunk, checkout):
+    return Path(chunk["file_path"]).relative_to(checkout).as_posix()
+
+
+def record_call(middleware, fixture, mapped, checkout, exception, arm, run_index):
+    """Explain `exception` once in `arm`, under the current settings. Returns the
+    fields that evals/run.py records for a call, except for "group" and
+    "status_code": there is no request here. It also has "arm", in any arm but OFF
+    "context", the chunks that its prompt carried, and in one with pins "pinned",
+    the [path, start, end] of each pin.
     """
+    pins = arm_pins(arm, mapped, checkout)
     start = time.perf_counter()
     (explanation, context), captured = _capture_call(
-        lambda: explain(middleware, fixture, mapped, checkout, exception)
+        lambda: explain(middleware, fixture, mapped, checkout, exception, pins)
     )
     call = {
         "fixture": fixture.name,
-        "rag_enabled": rag_enabled,
+        "arm": arm,
+        "rag_enabled": arm != OFF,
         "run_index": run_index,
         "explanation": explanation,
         "traceback": captured["traceback"],
@@ -132,7 +185,11 @@ def record_call(middleware, fixture, mapped, checkout, exception, rag_enabled, r
         "generation_error": captured["generation_error"],
     }
     call["generation_failed"] = is_generation_failure(call)
-    if rag_enabled:
+    if call["rag_enabled"]:
         call["retrieval"] = captured["retrieval"]
         call["context"] = context
+    if arm in PINS:
+        call["pinned"] = [
+            [_relative_path(pin, checkout), pin["start_line"], pin["end_line"]] for pin in pins
+        ]
     return call

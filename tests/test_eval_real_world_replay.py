@@ -307,8 +307,11 @@ class PromptTest(ClientTestCase):
 
     TRACEBACK = LONG_TRACEBACK.replace("'title'\n", "'title' password=hunter2\n")
 
-    def call(self, rag_enabled, **settings):
-        """The prompt sent to the model, and the record of the call."""
+    def call(self, rag_enabled=True, arm=None, **settings):
+        """The prompt sent to the model, and the record of the call. In the arm that
+        is without or with RAG, unless another is given.
+        """
+        arm = arm or ("a" if rag_enabled else "off")
         fixture = self.fixture(
             self.TRACEBACK,
             exception_message=FIXTURE["exception_message"] + " password=hunter2",
@@ -324,7 +327,7 @@ class PromptTest(ClientTestCase):
         ):
             record = record_call(
                 ExplainErrorsMiddleware(get_response=None), fixture, mapped, checkout,
-                build_exception(fixture, mapped, checkout), rag_enabled, run_index=0,
+                build_exception(fixture, mapped, checkout), arm, run_index=0,
             )
         [call] = self.client.chat.completions.create.call_args_list
         return call.kwargs["messages"][-1]["content"], record
@@ -427,6 +430,91 @@ class PromptTest(ClientTestCase):
                 prompt, record = self.call(rag_enabled=True)
                 self.assertEqual(record["context"], [])
                 self.assertTrue(prompt.endswith(record["traceback"]))
+
+    def call_arms(self, *arms, **settings):
+        """The call() of each of `arms`."""
+        for arm in arms:
+            self.client.chat.completions.create.reset_mock()
+            yield self.call(arm=arm, **settings)
+
+    def assert_pinned_first(self, arm, pins):
+        """The prompt of `arm` is that of arm a with `pins` first, as [path, start,
+        end], and without the one chunk of arm a that has a line of them.
+        """
+        (rag_prompt, rag), (prompt, record) = self.call_arms("a", arm)
+        self.assertEqual(record["pinned"], pins)
+        spans = [
+            [chunk["path"], chunk["start_line"], chunk["end_line"]] for chunk in record["context"]
+        ]
+        self.assertEqual(spans[:len(pins)], pins)
+        kept = record["context"][len(pins):]
+        [dropped] = [chunk for chunk in rag["context"] if chunk not in kept]
+        self.assertEqual(kept, [chunk for chunk in rag["context"] if chunk != dropped])
+        self.assertTrue(any(
+            dropped["path"] == path and dropped["start_line"] <= end and start <= dropped["end_line"]
+            for path, start, end in pins
+        ))
+        before_source = rag_prompt.partition(self.rendered(rag["context"]))[0]
+        self.assertTrue(before_source.endswith("\n\nRelevant project source:\n\n"))
+        self.assertEqual(prompt, before_source + self.rendered(record["context"]))
+        self.assertEqual(record["retrieval"], rag["retrieval"])
+        self.assertEqual(record["traceback"], rag["traceback"])
+
+    @requires_sqlite_vec
+    def test_the_innermost_frame_pinned(self):
+        self.TRACEBACK = TRACEBACK
+        self.assert_pinned_first("c1", [["src/shop/views.py", 1, 3]])
+
+    @requires_sqlite_vec
+    def test_every_frame_pinned(self):
+        # Two of the three frames are in one function.
+        self.assert_pinned_first(
+            "c2", [["src/shop/orders.py", 5, 6], ["src/shop/orders.py", 1, 2]]
+        )
+
+    @requires_sqlite_vec
+    def test_pins_share_the_budget(self):
+        [(_, whole)] = self.call_arms("c2")
+        first = whole["context"][0]
+        budget = len(whole["traceback"]) + len("Relevant project source:\n\n" + self.rendered([first]))
+        [(prompt, record)] = self.call_arms("c2", EXPLAIN_ERRORS_RAG_MAX_PROMPT_CHARS=budget)
+        self.assertEqual(record["context"], [first])
+        self.assertTrue(prompt.endswith(first["text"] + "\n...(truncated)..."))
+        # Whether or not the prompt had room for it.
+        self.assertEqual(record["pinned"], whole["pinned"])
+
+    def test_the_pins_are_kept_when_retrieval_fails(self):
+        with patch(
+            "explain_errors.middleware.retrieve_chunks", side_effect=RuntimeError("no luck")
+        ), patch.object(self, "get_index", return_value=[SimpleNamespace(path="unused")]):
+            with self.assertLogs("evals.real_world.replay", "WARNING") as logs:
+                [(prompt, record)] = self.call_arms("c1")
+        self.assertIn("no luck", logs.output[0])
+        self.assertEqual(record["pinned"], [["src/shop/orders.py", 5, 6]])
+        self.assertEqual(record["context"], [{
+            "path": "src/shop/orders.py", "start_line": 5, "end_line": 6,
+            "text": "def title(order):\n    return order.title.strip()",
+        }])
+        self.assertTrue(prompt.endswith(self.rendered(record["context"])))
+        self.assertIsNone(record["retrieval"])
+
+    @requires_sqlite_vec
+    def test_nothing_to_pin(self):
+        self.TRACEBACK = LONG_TRACEBACK.replace("line 6, in title", "line 600, in title")
+        (rag_prompt, rag), (prompt, record) = self.call_arms("a", "c1")
+        self.assertEqual(prompt, rag_prompt)
+        self.assertEqual((record["pinned"], record["context"]), ([], rag["context"]))
+
+    @requires_sqlite_vec
+    def test_the_arm_of_a_call(self):
+        records = [record for _, record in self.call_arms("off", "a", "c1", "c2")]
+        self.assertEqual(
+            [(r["arm"], r["rag_enabled"], "context" in r, "pinned" in r) for r in records],
+            [
+                ("off", False, False, False), ("a", True, True, False),
+                ("c1", True, True, True), ("c2", True, True, True),
+            ],
+        )
 
     def test_a_failed_generation(self):
         self.client.chat.completions.create.side_effect = RuntimeError("no luck")
@@ -554,6 +642,38 @@ class IndexTest(ClientTestCase):
         self.client.embeddings.create.side_effect = None
 
 
+class ArmsOptionTest(unittest.TestCase):
+
+    def parse(self, *argv):
+        return run_module._parse_args(argv)[1].arms
+
+    def assert_usage_error(self, message, *argv):
+        output = io.StringIO()
+        with self.assertRaises(SystemExit) as raised, contextlib.redirect_stderr(output):
+            self.parse(*argv)
+        self.assertEqual(raised.exception.code, 2)
+        self.assertIn(message, output.getvalue())
+
+    def test_the_order_is_kept(self):
+        self.assertEqual(self.parse(), ("off", "a"))
+        self.assertEqual(self.parse("--no-judge", "--arms", "c2,off,c1"), ("c2", "off", "c1"))
+
+    def test_errors(self):
+        for value, message in (
+            ("a,b", "no arm named 'b'. The arms are off, a, c1, c2"),
+            ("a, c1", "no arm named ' c1'"),
+            ("", "no arm named ''"),
+            ("a,c1,a", "an arm is listed twice in 'a,c1,a'"),
+        ):
+            with self.subTest(value):
+                self.assert_usage_error(message, "--arms", value)
+        self.assert_usage_error("--arms needs two arms or more to compare", "--arms", "a")
+        self.assertEqual(self.parse("--arms", "a", "--no-judge"), ("a",))
+        self.assert_usage_error(
+            "--rejudge cannot be combined with --arms", "--rejudge", "x.json", "--arms", "off,a"
+        )
+
+
 class RunTestCase(ReplayTestCase):
     """Runs the entry point, in a process of its own: it sets up Django itself."""
 
@@ -665,6 +785,24 @@ class RunTest(RunTestCase):
         self.assertIn("Generation failures: 0 of 4 calls. Nothing was judged.", output)
 
     @requires_sqlite_vec
+    def test_the_calls_of_each_arm(self):
+        self.write_fixture()
+        data, output = self.run_and_load("--runs", "2", "--arms", "off,c1,a", "--no-judge")
+        self.assertEqual(
+            [(call["arm"], call["run_index"]) for call in data["calls"]],
+            [(arm, run_index) for arm in ("off", "c1", "a") for run_index in (0, 1)],
+        )
+        for call in data["calls"][2:4]:
+            self.assertEqual(call["pinned"], [["src/shop/views.py", 1, 3]])
+            self.assertEqual(
+                call["context"][0],
+                {"path": "src/shop/views.py", "start_line": 1, "end_line": 3, "text": VIEWS.rstrip()},
+            )
+        # One index for all of them.
+        self.assertEqual(output.count("indexing"), 1)
+        self.assertNotIn("reusing", output)
+
+    @requires_sqlite_vec
     def test_the_judgments(self):
         self.write_fixture()
         self.write_fixture(
@@ -697,6 +835,7 @@ class RunTest(RunTestCase):
                 )
             ],
         )
+        self.assertEqual({(j["candidate"], j["baseline"]) for j in data["judgments"]}, {("a", "off")})
         tallies = data["tallies"]
         self.assertEqual(
             tallies["wins_by_group"]["overall"],
@@ -802,6 +941,32 @@ class RunTest(RunTestCase):
         self.assertNotIn("indexing", result.stdout)
         self.assertEqual(self.results(), [])
 
+    @requires_sqlite_vec
+    def test_a_leak_in_a_pin_stops_the_run(self):
+        # The audit does not read this file, but the frame is in it.
+        self.write(
+            "src/shop/views.py",
+            f"{VIEWS}\n\ndef other(request):\n    return render_empty_order_page(request)\n",
+        )
+        self.sha = self.commit()
+        self.write_fixture(
+            index_exclude=["src/shop/views.py"],
+            expected_fix_locations=["src/shop/models.py:Order"], fix_in_traceback=False,
+        )
+        traceback = TRACEBACK.replace(
+            "    return order.title", "    return render_empty_order_page(request)"
+        ).replace("line 3, in latest_order", "line 7, in other")
+        self.assertNotEqual(traceback, TRACEBACK)
+        (self.fixtures_dir / FIXTURE["name"] / "traceback.txt").write_text(traceback)
+        result = self.run_main("--arms", "a,c1", "--no-judge")
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn(
+            "acme_no_orders: LEAK in a pin: return render_empty_order_page(request)", result.stderr
+        )
+        self.assertNotIn("indexing", result.stdout)
+        # The arms without pins do not have it.
+        self.assertEqual(self.run_main("--no-judge").returncode, 0)
+
     def test_options(self):
         self.write_fixture()
         for options, message in (
@@ -812,6 +977,44 @@ class RunTest(RunTestCase):
                 result = self.run_main(*options)
                 self.assertEqual(result.returncode, 2)
                 self.assertIn(message, result.stderr)
+
+
+@requires_sqlite_vec
+class ArmsRunTest(RunTestCase):
+
+    def test_two_comparisons(self):
+        self.write_fixture()
+        data, output = self.run_and_load(
+            "--runs", "2", "--arms", "a,c1,c2", "--seed", "7", "--judge-concurrency", "2"
+        )
+        self.assertEqual(
+            [(j["candidate"], j["baseline"], j["run_index"]) for j in data["judgments"]],
+            [("c1", "a", 0), ("c1", "a", 1), ("c2", "a", 0), ("c2", "a", 1)],
+        )
+        rng = random.Random(7)
+        self.assertEqual(
+            [j["rag_on_is_a"] for j in data["judgments"]], [rng.random() < 0.5 for _ in range(4)]
+        )
+        self.assertEqual(list(data["tallies"]), ["c1_vs_a", "c2_vs_a"])
+        for tallies in data["tallies"].values():
+            self.assertEqual(sum(tallies["wins_by_group"]["overall"].values()), 2)
+        self.assertEqual(len(self.judge_prompts()), 4)
+        self.assertEqual(list(data["judge_sources"]), [FIXTURE["name"]])
+        for line in (
+            "By arm:\n  a: 2 calls, 0 generation failures, 0 retrieval failures, median latency ",
+            "\n  c2: 2 calls, ",
+            "\n== Arm c1 against arm a, the baseline ==\n",
+            "\n== Arm c2 against arm a, the baseline ==\n",
+        ):
+            self.assertIn(line, output)
+
+    def test_an_arm_against_rag_off(self):
+        self.write_fixture()
+        data, _ = self.run_and_load("--arms", "off,c1")
+        [judgment] = data["judgments"]
+        self.assertEqual((judgment["candidate"], judgment["baseline"]), ("c1", "off"))
+        # The shape for one comparison.
+        self.assertEqual(sum(data["tallies"]["wins_by_group"]["overall"].values()), 1)
 
 
 @requires_sqlite_vec
@@ -1059,6 +1262,107 @@ class RejudgeTest(RejudgeTestCase):
         self.assertIn("Nothing to do", result.stdout)
         self.assertEqual(self.judge_prompts(), [])
         self.assertEqual(self.results(), [])
+
+
+class RejudgeArmsTest(RejudgeTestCase):
+
+    ARMS = ("--arms", "a,c1,c2", "--seed", "7")
+
+    def test_only_the_failures_of_each_comparison(self):
+        # Of eight pairs, four per comparison.
+        saved = self.save_run(*self.ARMS, EVAL_E2E_JUDGE_FAILURES="1,4,6")
+        prompts = self.judge_prompts()
+        data, output = self.rejudge("--seed", "8")
+        self.assertEqual(self.judge_prompts(), [prompts[number] for number in (1, 4, 6)])
+        for number, (old, new) in enumerate(zip(saved["judgments"], data["judgments"])):
+            if number in (1, 4, 6):
+                self.assertTrue(old["judge_failure"])
+                self.assertFalse(new["judge_failure"])
+                self.assertIs(new["rejudged"], True)
+                for key in (
+                    "candidate", "baseline", "fixture", "run_index", "rag_on_is_a", "source_added",
+                    "overlap",
+                ):
+                    self.assertEqual(new[key], old[key])
+            else:
+                self.assertEqual(json.dumps(new), json.dumps(old))
+        self.assertEqual(len(data["judgments"]), 8)
+        self.assertEqual(
+            [(key, tallies["judge_failures"]) for key, tallies in saved["tallies"].items()],
+            [("c1_vs_a", 1), ("c2_vs_a", 2)],
+        )
+        for key in saved["tallies"]:
+            tallies = data["tallies"][key]
+            self.assertEqual(tallies["judge_failures"], 0)
+            self.assertEqual(sum(tallies["wins_by_group"]["overall"].values()), 4)
+        self.assertEqual(data["calls"], saved["calls"])
+        self.assertEqual(data["rejudged_from"]["rejudged"], 3)
+        self.assertIn(f"Judged 3 of the 8 pairs in {self.saved_path}", output)
+        self.assertIn("== Arm c2 against arm a, the baseline ==", output)
+
+    def test_a_file_without_judgments(self):
+        self.save_run(*self.ARMS)
+        judged_at_once = json.loads(self.saved_path.read_text(encoding="utf-8"))
+        prompts = self.judge_prompts()
+        saved = dict(judged_at_once)
+        for key in ("judgments", "tallies", "judge_model", "judge_sources", "seed", "timing"):
+            del saved[key]
+        self.save(saved)
+        data, _ = self.rejudge("--seed", "7")
+        self.assertEqual(self.judge_prompts(), prompts)
+        self.assertEqual(data["tallies"], judged_at_once["tallies"])
+        self.assertEqual(
+            data["judgments"],
+            [{**judgment, "rejudged": True} for judgment in judged_at_once["judgments"]],
+        )
+
+    def test_one_call_without_its_context(self):
+        saved = self.save_run(*self.ARMS)
+        # Of the baseline, and it goes for the pairs of the other fixture too.
+        del saved["calls"][0]["context"]
+        self.assertEqual(saved["calls"][0]["arm"], "a")
+        self.save(saved)
+        data, output = self.rejudge("--rejudge-all")
+        self.assertEqual([j["source_added"] for j in data["judgments"]], [[]] * 8)
+        self.assertIn("judging on the fixed source alone.", output)
+
+    def test_what_stops_it(self):
+        self.save_run(*self.ARMS, EVAL_E2E_JUDGE_FAILURES="6")
+        self.assert_refused(
+            "judged by judge-test-model, but EVAL_JUDGE_MODEL is another-judge",
+            EVAL_JUDGE_MODEL="another-judge",
+        )
+        saved = json.loads(self.saved_path.read_text(encoding="utf-8"))
+        saved["judge_sources"]["acme_no_orders"]["sha256"] = "0"
+        self.save(saved)
+        self.assert_refused("acme_no_orders: the source for the judge is not what it was")
+
+    def test_a_file_from_before_the_arms_were_recorded(self):
+        saved = self.save_run("--seed", "7", EVAL_E2E_JUDGE_FAILURES="0,2")
+        judged = {}
+        for with_arms in (True, False):
+            if not with_arms:
+                for record in saved["calls"] + saved["judgments"]:
+                    for key in ("arm", "candidate", "baseline"):
+                        record.pop(key, None)
+                self.save(saved)
+            data, output = self.rejudge()
+            judged[with_arms] = data, self.judge_prompts(), output.partition("Judged ")[2]
+            for path in self.results():
+                path.unlink()
+        (new, new_prompts, _), (old, old_prompts, old_output) = judged[True], judged[False]
+        self.assertEqual(len(old_prompts), 2)
+        self.assertEqual(old_prompts, new_prompts)
+        self.assertEqual(old["tallies"], new["tallies"])
+        self.assertEqual(old["calls"], saved["calls"])
+        # One comparison, of a against off. What is kept stays as it is.
+        self.assertEqual(
+            [(j.get("candidate"), j.get("baseline")) for j in old["judgments"]],
+            [("a", "off"), (None, None)] * 2,
+        )
+        self.assertEqual(old["judgments"][1::2], saved["judgments"][1::2])
+        self.assertEqual(old["judgments"][::2], new["judgments"][::2])
+        self.assertIn("Group overall: RAG-on ", old_output)
 
 
 class RejudgeRefusedTest(RejudgeTestCase):

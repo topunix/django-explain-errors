@@ -92,7 +92,7 @@ class RealWorldStepTest(StepTestCase):
 
     BANNER = "JUDGE FAILURES: 20 of 42 comparisons have no verdict. This run is incomplete."
     INPUTS = {
-        "RUNS": "3", "FIXTURE": "", "SEED": "", "JUDGE_CONCURRENCY": "",
+        "RUNS": "3", "ARMS": "", "FIXTURE": "", "SEED": "", "JUDGE_CONCURRENCY": "",
         "OPENAI_API_KEY": "", "EVAL_JUDGE_API_KEY": "",
         "REJUDGE_RUN_ID": "", "REJUDGE_ALL": "false",
     }
@@ -151,12 +151,31 @@ class RealWorldStepTest(StepTestCase):
                 self.assertIn("::error::judge_concurrency must be a positive integer", result.stdout)
                 self.assertFalse(self.arguments.exists())
 
+    def test_arms(self):
+        before_jobs, jobs = read_workflow("real-world-evals.yml")
+        _, _, declared = before_jobs.partition("\n      arms:\n")
+        self.assertEqual(
+            [line.strip() for line in declared.split("\n")[1:3]], ["type: string", 'default: ""']
+        )
+        self.assertIn("ARMS: ${{ inputs.arms }}\n", jobs)
+        self.run_step(ARMS="a,c1,c2")
+        self.assertEqual(
+            self.arguments.read_text(), "evals/real_world/run.py --runs 3 --arms a,c1,c2\n"
+        )
+        self.arguments.unlink()
+        for value in ("a, c1", "a,", ",a", "a;true", "--no-judge"):
+            with self.subTest(value):
+                result = self.run_step(ARMS=value)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("::error::arms must be a comma-separated list", result.stdout)
+                self.assertFalse(self.arguments.exists())
+
     def test_rejudge(self):
         source = self.tmp / "rejudge-source"
         source.mkdir()
         (source / "saved.json").touch()
         # The inputs of a new run are ignored, even one that is not valid.
-        inputs = {"REJUDGE_RUN_ID": "123", "RUNS": "x", "FIXTURE": "f", "SEED": "7"}
+        inputs = {"REJUDGE_RUN_ID": "123", "RUNS": "x", "ARMS": "a c", "FIXTURE": "f", "SEED": "7"}
         for rejudge_all, option in (("false", ""), ("true", " --rejudge-all")):
             with self.subTest(rejudge_all):
                 result = self.run_step(**inputs, REJUDGE_ALL=rejudge_all)

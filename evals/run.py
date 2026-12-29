@@ -1036,6 +1036,17 @@ def exit_status(results_path):
     return 1 if judge_failure_banner(results.get("judgments", [])) else 0
 
 
+def print_timing(timing, judgments):
+    print()
+    print("Wall-clock time by phase:")
+    print(f"  generator: {timing['generator_seconds']:.1f}s (sequential)")
+    print(
+        f"  judge: {timing['judge_seconds']:.1f}s "
+        f"(concurrency {timing['judge_concurrency']}, "
+        f"{tally_retries(judgments)} retries)"
+    )
+
+
 def print_summary(
     fixtures,
     calls,
@@ -1046,13 +1057,19 @@ def print_summary(
     group_labels=GROUP_LABELS,
     tallied=None,
     split=None,
+    arms=None,
 ):
     """Print the tallies, timing, latency and cost of a run.
 
     `tallied` and `split` are what tally_judgments() and tally_overlap_split()
     return, for a caller whose groups are not the synthetic ones. `tallied` has
     an entry for each group in `group_labels`.
+
+    `arms` are the names to print for the rag_on and the rag_off side, for a
+    caller that compares something else than RAG-on and RAG-off.
     """
+    on, off = arms or ("rag_on", "rag_off")
+    on_title, off_title = (f"arm {on}", f"arm {off}") if arms else ("RAG-on", "RAG-off")
     if tallied is None:
         tallied = tally_judgments(judgments, group_labels)
     if split is None:
@@ -1116,7 +1133,7 @@ def print_summary(
             w = tallied["wins_by_group"][group]
             total = w["rag_on"] + w["rag_off"] + w["tie"]
             print(
-                f"  Group {label}: RAG-on {w['rag_on']}, RAG-off {w['rag_off']}, "
+                f"  Group {label}: {on_title} {w['rag_on']}, {off_title} {w['rag_off']}, "
                 f"tie {w['tie']}  (of {total})"
             )
 
@@ -1126,13 +1143,13 @@ def print_summary(
             print(f"  Group {group}:")
             q = tallied["question_yes_counts_by_group"][group]
             for key in q["rag_on"]:
-                print(f"    {key:24} rag_on={q['rag_on'][key]:<4} rag_off={q['rag_off'][key]}")
+                print(f"    {key:24} {on}={q['rag_on'][key]:<4} {off}={q['rag_off'][key]}")
 
         print()
         print("Claims recorded per side (0 across the board means the judge never checked):")
         for group in group_labels:
             c = tallied["claim_counts_by_group"][group]
-            print(f"  Group {group}: rag_on={c['rag_on']:<4} rag_off={c['rag_off']}")
+            print(f"  Group {group}: {on}={c['rag_on']:<4} {off}={c['rag_off']}")
 
         print()
         print(
@@ -1147,48 +1164,41 @@ def print_summary(
                 pf = cell["points_to_fix_location"]
                 print(
                     f"  Group {group} {value}: comparisons={cell['comparisons']} "
-                    f"wins rag_on={w['rag_on']} rag_off={w['rag_off']} tie={w['tie']}; "
-                    f"no_fabrication yes rag_on={nf['rag_on']} rag_off={nf['rag_off']}; "
-                    f"points_to_fix_location yes rag_on={pf['rag_on']} rag_off={pf['rag_off']}"
+                    f"wins {on}={w['rag_on']} {off}={w['rag_off']} tie={w['tie']}; "
+                    f"no_fabrication yes {on}={nf['rag_on']} {off}={nf['rag_off']}; "
+                    f"points_to_fix_location yes {on}={pf['rag_on']} {off}={pf['rag_off']}"
                 )
         print(f"  unknown overlap (excluded from the cells above): {split['unknown']}")
 
     if timing is not None:
-        print()
-        print("Wall-clock time by phase:")
-        print(f"  generator: {timing['generator_seconds']:.1f}s (sequential)")
-        print(
-            f"  judge: {timing['judge_seconds']:.1f}s "
-            f"(concurrency {timing['judge_concurrency']}, "
-            f"{tally_retries(judgments)} retries)"
-        )
+        print_timing(timing, judgments)
 
     print()
     print("Latency:")
-    for label in ("rag_off", "rag_on"):
-        stats = latency[label]
+    for name, side in ((off, "rag_off"), (on, "rag_on")):
+        stats = latency[side]
         if stats["n"]:
             print(
-                f"  {label}: mean {stats['mean_seconds']:.2f}s, "
+                f"  {name}: mean {stats['mean_seconds']:.2f}s, "
                 f"p50 {stats['p50_seconds']:.2f}s (n={stats['n']})"
             )
         else:
-            print(f"  {label}: no calls")
+            print(f"  {name}: no calls")
 
     print()
     print("Token usage:")
     print("  Generator:")
     generator_cost_total = 0.0
     have_generator_cost = False
-    for label in ("rag_off", "rag_on"):
-        u = usage[label]
+    for name, side in ((off, "rag_off"), (on, "rag_on")):
+        u = usage[side]
         if u["prompt_tokens"] is None:
-            print(f"    {label}: not captured")
+            print(f"    {name}: not captured")
             continue
         cost = estimate_cost_usd(generator_model, u["prompt_tokens"], u["completion_tokens"])
         cost_str = f"(~${cost:.4f})" if cost is not None else "(no pricing entry for this model)"
         print(
-            f"    {label}: prompt={u['prompt_tokens']} completion={u['completion_tokens']} "
+            f"    {name}: prompt={u['prompt_tokens']} completion={u['completion_tokens']} "
             f"{cost_str}"
         )
         if cost is not None:

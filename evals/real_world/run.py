@@ -1,8 +1,8 @@
 #!/usr/bin/env python
-"""Explain the recorded tracebacks of the real-world fixtures, without and with
-RAG, and have the judge compare the two.
+"""Explain the recorded tracebacks of the real-world fixtures in several arms,
+which by default are without and with RAG, and have the judge compare them.
 
-    python evals/real_world/run.py --runs N [--fixture NAME] [--no-judge]
+    python evals/real_world/run.py --runs N [--arms LIST] [--fixture NAME] [--no-judge]
 
 Costs money: it calls the embeddings and the chat API, and the judge. How it
 works is in "Real-world fixtures" in evals/METHODOLOGY.md.
@@ -27,6 +27,14 @@ if str(REPO_ROOT) not in sys.path:  # run as a script
     sys.path.insert(0, str(REPO_ROOT))
 
 from evals.judge import get_judge_client, get_judge_model  # noqa: E402
+from evals.real_world.arms import (  # noqa: E402
+    ARMS,
+    DEFAULT_ARMS,
+    OFF,
+    arms_of,
+    comparisons,
+    parse_arms,
+)
 from evals.real_world.audit import audit, fails, report  # noqa: E402
 from evals.real_world.fetch import CHECKOUTS_DIR, FetchError, fetch_source  # noqa: E402
 from evals.real_world.frames import (  # noqa: E402
@@ -39,10 +47,13 @@ from evals.real_world.judging import (  # noqa: E402
     GROUP_LABELS,
     OVERALL,
     JudgeSourceError,
-    judge_calls,
+    ToJudge,
+    check_no_fix_lines,
+    describe_arms,
+    judge_comparisons,
     judge_segments,
     pair_contexts,
-    tally,
+    tally_comparisons,
     tally_retrieval,
 )
 from evals.real_world.loader import FIXTURES_DIR, FixtureError, load_fixtures  # noqa: E402
@@ -57,16 +68,19 @@ from evals.real_world.rejudge import (  # noqa: E402
     recorded_fixtures,
     recorded_positions,
     relocate_retrieval,
+    saved_comparisons,
 )
-from evals.real_world.replay import build_exception, record_call  # noqa: E402
+from evals.real_world.replay import arm_pins, build_exception, record_call  # noqa: E402
 from evals.run import (  # noqa: E402
     DEFAULT_JUDGE_CONCURRENCY,
     RESULTS_DIR,
     _git_sha,
     _source_texts_from_segments,
     exit_status,
+    judge_failure_banner,
     judge_sources_record,
     print_summary,
+    print_timing,
 )
 
 # One fixture with its source fetched and audited.
@@ -112,8 +126,17 @@ def _segments(prepared):
     }
 
 
-def replay(middleware, prepared, index, runs):
-    """The records of `runs` calls without RAG, then as many with it."""
+def check_pins(prepared, arms):
+    """Raise JudgeSourceError if a pin of any of `arms` has a line of the fix. The
+    audit does not see to that: a frame can be in a file that is not indexed.
+    """
+    for fixture, checkout, mapped, _ in prepared:
+        texts = [pin["chunk_text"] for arm in arms for pin in arm_pins(arm, mapped, checkout)]
+        check_no_fix_lines(fixture, texts, "LEAK in a pin")
+
+
+def replay(middleware, prepared, index, arms, runs):
+    """The records of `runs` calls in each of `arms`, one arm after the other."""
     from django.test import override_settings
 
     from evals.real_world.index import index_settings
@@ -121,15 +144,13 @@ def replay(middleware, prepared, index, runs):
     fixture, checkout, mapped, _ = prepared
     exception = build_exception(fixture, mapped, checkout)
     calls = []
-    for rag_enabled in (False, True):
+    for arm in arms:
         with override_settings(
-            EXPLAIN_ERRORS_RAG_ENABLED=rag_enabled,
+            EXPLAIN_ERRORS_RAG_ENABLED=arm != OFF,
             **index_settings(fixture, checkout, index.path),
         ):
             calls += [
-                record_call(
-                    middleware, fixture, mapped, checkout, exception, rag_enabled, run_index
-                )
+                record_call(middleware, fixture, mapped, checkout, exception, arm, run_index)
                 for run_index in range(runs)
             ]
     return calls
@@ -173,8 +194,11 @@ def _parse_args(argv):
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
+    parser.add_argument("--runs", type=int, help="calls per fixture and arm (default 1)")
     parser.add_argument(
-        "--runs", type=int, help="calls per fixture, without and with RAG (default 1)"
+        "--arms", type=parse_arms, metavar="LIST",
+        help=f"comma-separated arms, the baseline first: any of {', '.join(ARMS)} "
+        f"(default {','.join(DEFAULT_ARMS)})",
     )
     parser.add_argument(
         "--fixture", action="append", metavar="NAME", help="only this fixture (repeatable)"
@@ -209,6 +233,7 @@ def _parse_args(argv):
     else:
         given = [option for option, is_given in (
             ("--runs", args.runs is not None),
+            ("--arms", args.arms is not None),
             ("--fixture", args.fixture),
             ("--no-judge", not args.judge),
             ("--allow-index-cost", args.allow_index_cost),
@@ -217,6 +242,10 @@ def _parse_args(argv):
             parser.error(f"--rejudge cannot be combined with {', '.join(given)}")
     if args.runs is None:
         args.runs = 1
+    if args.arms is None:
+        args.arms = DEFAULT_ARMS
+    if args.judge and len(args.arms) < 2:
+        parser.error("--arms needs two arms or more to compare, or --no-judge")
     if args.runs < 1:
         parser.error("--runs must be at least 1")
     if args.judge_concurrency < 1:
@@ -255,16 +284,15 @@ def _write_results(results, results_dir):
     return path
 
 
-def judge(fixtures, calls, segments, args, generator_seconds, positions=None, contexts=None):
-    """Have the judge compare the explanations. Returns what that adds to the
-    results. `positions` and `contexts` are as for judge_calls().
+def judge(fixtures, compared, segments, args, generator_seconds):
+    """Have the judge compare the explanations in `compared`, which is as for
+    judge_comparisons(). Returns the judgments by comparison, and what else that
+    adds to the results.
     """
     print(f"Judging (concurrency {args.judge_concurrency})...")
     start = time.perf_counter()
-    source_texts, judgments = judge_calls(
-        fixtures, calls, segments, args.judge_concurrency, args.seed, positions, contexts
-    )
-    return {
+    judged = judge_comparisons(fixtures, compared, segments, args.judge_concurrency, args.seed)
+    return judged, {
         "judge_model": get_judge_model(),
         "seed": args.seed,
         "timing": {
@@ -272,9 +300,19 @@ def judge(fixtures, calls, segments, args, generator_seconds, positions=None, co
             "judge_seconds": time.perf_counter() - start,
             "judge_concurrency": args.judge_concurrency,
         },
-        "judge_sources": judge_sources_record(source_texts, segments),
-        "tallies": tally(judgments, calls),
-        "judgments": judgments,
+        "judge_sources": _judge_sources(segments),
+    }
+
+
+def _judge_sources(segments):
+    return judge_sources_record(_source_texts_from_segments(segments), segments)
+
+
+def _judged_results(judged, calls):
+    """What the results file has of `judged`, {Comparison: judgments}."""
+    return {
+        "tallies": tally_comparisons(judged, calls),
+        "judgments": [judgment for judgments in judged.values() for judgment in judgments],
     }
 
 
@@ -284,8 +322,11 @@ def rejudge(args, fixtures, checkouts_dir):
     RejudgeError, FetchError or JudgeSourceError before anything is paid for.
     """
     saved = load_results(args.rejudge)
-    pairs = pairs_to_judge(saved, args.rejudge_all)
-    if not pairs:
+    parts = saved_comparisons(saved)
+    pairs = {
+        comparison: pairs_to_judge(part, args.rejudge_all) for comparison, part in parts.items()
+    }
+    if not any(pairs.values()):
         print(f"Every pair in {args.rejudge} has a verdict or lacks an explanation. Nothing to do.")
         return None
     fixtures = recorded_fixtures(saved, fixtures)
@@ -299,34 +340,43 @@ def rejudge(args, fixtures, checkouts_dir):
 
     prepared = [prepare(fixture, checkouts_dir) for fixture in fixtures]
     segments = _segments(prepared)
-    judge_sources = judge_sources_record(_source_texts_from_segments(segments), segments)
+    judge_sources = _judge_sources(segments)
     check_judge_sources(saved, judge_sources)
 
     checkouts = {one.fixture.name: one.checkout for one in prepared}
-    calls = [
-        relocate_retrieval(call, checkouts[call["fixture"]])
-        for call in saved["calls"] if pair_of(call) in pairs
-    ]
-    contexts = pair_contexts(saved["calls"])
-    if contexts is None:
+    has_contexts = pair_contexts(saved["calls"]) is not None
+    if not has_contexts:
         print("The file does not say what the prompts carried: judging on the fixed source alone.")
+    compared = {
+        comparison: ToJudge(
+            calls=[
+                relocate_retrieval(call, checkouts[call["fixture"]])
+                for call in part["calls"] if pair_of(call) in pairs[comparison]
+            ],
+            positions=recorded_positions(part),
+            contexts=pair_contexts(part["calls"]) if has_contexts else None,
+        )
+        for comparison, part in parts.items()
+    }
     # Nothing is explained here. A file made with --no-judge has no timing.
     generator_seconds = saved.get("timing", {}).get("generator_seconds", 0.0)
-    judged = judge(
-        fixtures, calls, segments, args, generator_seconds, recorded_positions(saved), contexts
+    judged, added = judge(fixtures, compared, segments, args, generator_seconds)
+    merged = {
+        comparison: merge_judgments(part, judged[comparison]) for comparison, part in parts.items()
+    }
+    count = sum(
+        not judgment.get("judgment_skipped")
+        for judgments in judged.values() for judgment in judgments
     )
-    judgments = merge_judgments(saved, judged["judgments"])
-    count = sum(not judgment.get("judgment_skipped") for judgment in judged["judgments"])
-    print(f"Judged {count} of the {len(judgments)} pairs in {args.rejudge}")
+    print(f"Judged {count} of the {sum(map(len, merged.values()))} pairs in {args.rejudge}")
     return {
         **saved,
-        **judged,
+        **added,
         # The seed of the recorded positions, and the spans on the machine that
         # the recorded retrievals are from.
         "seed": saved.get("seed", args.seed),
         "judge_sources": saved.get("judge_sources", judge_sources),
-        "tallies": tally(judgments, saved["calls"]),
-        "judgments": judgments,
+        **_judged_results(merged, saved["calls"]),
         "rejudged_from": {
             "file": Path(args.rejudge).name,
             "timestamp": saved["timestamp"],
@@ -354,6 +404,9 @@ def _print_results(results):
             f"  {name}: {frames['mapped']} of {frames['total']} frames mapped to the source; "
             f"recorded lines: {drift['matches']} match it, {len(drift['mismatches'])} drifted"
         )
+    if arms_of(calls) != DEFAULT_ARMS:
+        _print_arms(results)
+        return
     retrieval = tally_retrieval(calls)
     print(
         f"Retrieval failures: {retrieval['failures']} of {retrieval['calls']} RAG-on calls, "
@@ -370,6 +423,33 @@ def _print_results(results):
         group_labels={**GROUP_LABELS, OVERALL: OVERALL},
         tallied=tallies, split=tallies["overlap_split"],
     )
+
+
+def _print_arms(results):
+    """What _print_results() prints for other arms than the default ones."""
+    calls, judgments = results["calls"], results.get("judgments")
+    print("By arm:")
+    for line in describe_arms(calls):
+        print(f"  {line}")
+    if judgments is None:
+        print("Nothing was judged.")
+        return
+    compared = comparisons(arms_of(calls))
+    is_only = len(compared) == 1
+    # Each summary has the banner too, for its own comparison.
+    banner = judge_failure_banner(judgments)
+    if banner and not is_only:
+        print(banner)
+    for comparison in compared:
+        tallies = results["tallies"] if is_only else results["tallies"][comparison.key]
+        print(f"\n== Arm {comparison.candidate} against arm {comparison.baseline}, the baseline ==")
+        print_summary(
+            results["fixtures"], comparison.as_sides(calls), comparison.judgments_in(judgments),
+            results["generator_model"], results["judge_model"],
+            group_labels={**GROUP_LABELS, OVERALL: OVERALL},
+            tallied=tallies, split=tallies["overlap_split"], arms=comparison,
+        )
+    print_timing(results["timing"], judgments)
 
 
 def main(
@@ -413,6 +493,7 @@ def main(
         sys.exit(str(exc))
     try:
         prepared = [prepare(fixture, checkouts_dir) for fixture in fixtures]
+        check_pins(prepared, args.arms)
         if args.judge:
             segments = _segments(prepared)
         indexes = [
@@ -425,7 +506,7 @@ def main(
     start = time.perf_counter()
     calls = []
     for one, index in zip(prepared, indexes):
-        calls += replay(middleware, one, index, args.runs)
+        calls += replay(middleware, one, index, args.arms, args.runs)
     generator_seconds = time.perf_counter() - start
 
     results = {
@@ -442,9 +523,14 @@ def main(
         "calls": calls,
     }
     if args.judge:
-        results.update(judge(
-            fixtures, calls, segments, args, generator_seconds, contexts=pair_contexts(calls)
-        ))
+        compared = {}
+        for comparison in comparisons(args.arms):
+            own_calls = comparison.calls_in(calls)
+            compared[comparison] = ToJudge(
+                calls=own_calls, positions={}, contexts=pair_contexts(own_calls)
+            )
+        judged, added = judge(fixtures, compared, segments, args, generator_seconds)
+        results.update(**added, **_judged_results(judged, calls))
     return _finish(results, results_dir)
 
 

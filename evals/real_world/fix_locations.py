@@ -1,6 +1,6 @@
 #!/usr/bin/env python
-"""Report where each expected fix location landed in the retrieval of the RAG-on
-calls of a saved real-world results file, as markdown.
+"""Report where each expected fix location landed in the pins and the retrieval of
+the RAG-on calls of a saved real-world results file, as markdown, arm by arm.
 
     python evals/real_world/fix_locations.py PATH
 
@@ -15,6 +15,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 if str(REPO_ROOT) not in sys.path:  # run as a script
     sys.path.insert(0, str(REPO_ROOT))
 
+from evals.real_world.arms import arms_of  # noqa: E402
 from evals.real_world.fetch import CHECKOUTS_DIR, FetchError, fetch_source  # noqa: E402
 from evals.real_world.judging import fix_location_spans, judge_fixture  # noqa: E402
 from evals.real_world.loader import FIXTURES_DIR, FixtureError, load_fixtures  # noqa: E402
@@ -26,12 +27,12 @@ from evals.real_world.rejudge import (  # noqa: E402
 )
 from evals.run import spans_intersect  # noqa: E402
 
-# Where a location landed in a call's retrieval, the best first.
-STATES = ("retrieved", "dropped by dedup", "ranking miss", "recall miss", "no record")
+# Where a location landed in a call's pins or its retrieval, the best first.
+STATES = ("pinned", "retrieved", "dropped by dedup", "ranking miss", "recall miss", "no record")
 
 # In the functions that count, `spans` is
 # {fixture: {location: [(path, start_line, end_line), ...]}}, with the paths as
-# the calls' candidates have them.
+# the calls' candidates and pins have them.
 
 
 def matching_candidates(call, spans):
@@ -52,6 +53,8 @@ def matching_candidates(call, spans):
 
 def landing_state(call, spans):
     """The one of STATES for a location with these `spans` in `call`."""
+    if any(spans_intersect(pin, span) for pin in call.get("pinned", []) for span in spans):
+        return "pinned"
     if not call.get("retrieval"):
         return "no record"
     matches = matching_candidates(call, spans)
@@ -135,8 +138,24 @@ def _table(header, rows):
     return [f"| {' | '.join(str(cell) for cell in line)} |" for line in lines]
 
 
+def format_arms(calls, spans, groups):
+    """The format_report() of the calls of each arm, under a heading. Only that of
+    all `calls` if they are from before the arms were recorded.
+    """
+    if not any("arm" in call for call in calls):
+        return format_report(calls, spans, groups)
+    return "\n\n".join(
+        f"# Arm {arm}\n\n"
+        + format_report([call for call in calls if call["arm"] == arm], spans, groups)
+        for arm in arms_of(calls)
+    )
+
+
 def format_report(calls, spans, groups):
-    """The report as markdown. `groups` is {fixture: group}."""
+    """The report as markdown. `groups` is {fixture: group}. It has the state
+    "pinned" only if the arm of `calls` is one with pins.
+    """
+    states = STATES if any("pinned" in call for call in calls) else STATES[1:]
     top_ks, sizes = recorded_sizes(calls)
     top_k = ", ".join(map(str, top_ks)) or "not recorded"
     candidates = "none"
@@ -150,13 +169,13 @@ def format_report(calls, spans, groups):
     totals = _table(
         ["State", "Calls, chunk level", "Pairs, chunk level",
          "Calls, file level", "Pairs, file level"],
-        [[state, *(column[state] for column in columns)] for state in STATES],
+        [[state, *(column[state] for column in columns)] for state in states],
     )
     locations = _table(
-        ["Fixture", "Location", "Group", "RAG-on calls", *STATES, "best rank"],
+        ["Fixture", "Location", "Group", "RAG-on calls", *states, "best rank"],
         [
             [fixture, location, groups[fixture], row["calls"],
-             *(row["states"][state] for state in STATES),
+             *(row["states"][state] for state in states),
              "" if row["best_rank"] is None else row["best_rank"]]
             for (fixture, location), row in tally_locations(calls, spans).items()
         ],
@@ -195,10 +214,19 @@ def _spans_in(fixture, checkout):
     return spans
 
 
+def _relocate(call, checkout):
+    """`call` with the paths of what it retrieved and pinned moved to `checkout`."""
+    call = relocate_retrieval(call, checkout)
+    if "pinned" not in call:
+        return call
+    pinned = [[str(checkout / path), start, end] for path, start, end in call["pinned"]]
+    return {**call, "pinned": pinned}
+
+
 def load(path, fixtures_dir, checkouts_dir):
-    """What format_report() takes, for the results file at `path`: its RAG-on
-    calls, with the paths of what they retrieved moved into the local checkouts,
-    the spans of the expected fix locations in those, and the groups.
+    """What format_arms() takes, for the results file at `path`: its RAG-on calls,
+    with the paths of what they retrieved and pinned in the local checkouts, the
+    spans of the expected fix locations in those, and the groups.
     """
     saved = load_results(path)
     fixtures = recorded_fixtures(saved, load_fixtures(fixtures_dir))
@@ -207,9 +235,7 @@ def load(path, fixtures_dir, checkouts_dir):
         for fixture in fixtures
     }
     spans = {fixture.name: _spans_in(fixture, checkouts[fixture.name]) for fixture in fixtures}
-    calls = [
-        relocate_retrieval(call, checkouts[call["fixture"]]) for call in _rag_on(saved["calls"])
-    ]
+    calls = [_relocate(call, checkouts[call["fixture"]]) for call in _rag_on(saved["calls"])]
     groups = {fixture.name: judge_fixture(fixture).group for fixture in fixtures}
     return calls, spans, groups
 
@@ -224,7 +250,7 @@ def main(argv=None, fixtures_dir=FIXTURES_DIR, checkouts_dir=CHECKOUTS_DIR):
         loaded = load(args.path, fixtures_dir, checkouts_dir)
     except (RejudgeError, FixtureError, FetchError) as exc:
         sys.exit(str(exc))
-    print(format_report(*loaded))
+    print(format_arms(*loaded))
 
 
 if __name__ == "__main__":

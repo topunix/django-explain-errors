@@ -98,6 +98,23 @@ class LandingStateTest(CountingTestCase):
             with self.subTest(expected):
                 self.assertEqual(fix_locations.landing_state(record, spans), expected)
 
+    def test_a_pin_comes_before_what_was_retrieved(self):
+        spans = self.spans_of(VIEW)
+        views, models = self.path("views.py"), self.path("models.py")
+        for expected, pinned, record in (
+            ("pinned", [[views, 3, 9]], call(candidate(views, 1, 3))),
+            ("pinned", [[models, 1, 3], [views, 1, 1]], call()),
+            # The pins are kept when retrieval fails.
+            ("pinned", [[views, 1, 3]], {**call(), "retrieval": None}),
+            ("no record", [[models, 1, 3]], {**call(), "retrieval": None}),
+            ("retrieved", [[views, 4, 9]], call(candidate(views, 1, 3))),
+            ("recall miss", [], call()),
+        ):
+            with self.subTest(expected, pinned=pinned):
+                self.assertEqual(
+                    fix_locations.landing_state({**record, "pinned": pinned}, spans), expected
+                )
+
     def test_the_best_of_the_matching_candidates_counts(self):
         views = self.path("views.py")
         record = call(
@@ -246,6 +263,42 @@ class CommandTest(CountingTestCase):
             f"| acme_no_orders | {METHOD} | fix_in_traceback | 2 | 0 | 0 | 0 | 1 | 1 |  |",
         ):
             self.assertIn(line, lines)
+
+    def test_the_report_of_a_file_without_arms_is_what_it_was(self):
+        """Compared with what was printed before there were arms."""
+        path = REPO_ROOT / "tests" / "data" / "eval_real_world_fix_locations.md"
+        self.assertEqual(self.run_main(), path.read_text(encoding="utf-8").splitlines())
+
+    def test_the_report_by_arm(self):
+        root = f"/elsewhere/{self.checkout.name}/src/shop"
+        retrieved = call(
+            candidate(f"{root}/models.py", 7, 8, rank=2), candidate(f"{root}/a.py", 1, 1)
+        )
+        pins = [["src/shop/views.py", 1, 3], ["src/shop/models.py", 1, 1]]
+        self.save(calls=[
+            {**call(rag_enabled=False), "arm": "off"},
+            {**retrieved, "arm": "c2", "pinned": pins},
+            {**retrieved, "arm": "c2", "pinned": [], "retrieval": None},
+            {**retrieved, "arm": "a"},
+        ])
+        lines = self.run_main()
+        # In the order of the run, and none for the arm without RAG.
+        self.assertEqual(
+            [line for line in lines if line.startswith("# ")], ["# Arm c2", "# Arm a"]
+        )
+        start = lines.index("# Arm a")
+        pinned, plain = lines[:start], lines[start:]
+        for line in (
+            "| pinned | 1 | 1 | 1 | 2 |",
+            "| retrieved | 0 | 1 | 0 | 0 |",
+            "| no record | 1 | 2 | 1 | 2 |",
+            f"| acme_no_orders | {VIEW} | fix_in_traceback | 2 | 1 | 0 | 0 | 0 | 0 | 1 |  |",
+            f"| acme_no_orders | {METHOD} | fix_in_traceback | 2 | 0 | 1 | 0 | 0 | 0 | 1 | 2 |",
+        ):
+            self.assertIn(line, pinned)
+        # Without pins, the report is that of a file without arms.
+        self.save(calls=[retrieved])
+        self.assertEqual(plain[2:], self.run_main())
 
     def assert_exits(self, message):
         with self.assertRaises(SystemExit) as raised:

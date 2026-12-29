@@ -12,7 +12,13 @@ entry does not say.
      real-world run follows it, to re-baseline arm (a) against RAG-off under the
      new judge source.
    - 2b. The arm switch plus arm (c), ast + RAG, as sub-arms (c1) and (c2),
-     harness-side, each judged head-to-head against arm (a).
+     harness-side, each judged head-to-head against arm (a). Built, on the
+     real-world set: `--arms` with `off`, `a`, `c1` and `c2`
+     (`evals/real_world/arms.py`), the pins (`evals/real_world/pins.py`), a check that
+     no pin has a line of the fix, one comparison per arm after the first with
+     tallies and a summary of its own, `--rejudge` per comparison, the fix-location
+     report by arm with the state "pinned", and the `arms` input of the workflow.
+     A run with `--arms a,c1,c2` is still to be made.
 3. Later PRs: arm (f), then (b), then (d) and (e), and the new synthetic
    fixtures.
 
@@ -57,6 +63,14 @@ Dated 2026-12-28. All are topunix's decisions.
 - (c1) and (c2) are judged head-to-head against arm (a), not against RAG-off.
 - The judge is shown the retrieved context on the real-world set only for now. The
   synthetic harness is unchanged.
+- The first arm listed in `--arms` is the baseline.
+- A pin has no extra label in the prompt. This differs from the shape in
+  pinned-frame-retrieval, which labels it as the failing location, and is left to that
+  change.
+- (c2) pins the innermost frame first, then outward.
+- The fallback window of a pin is `FRAME_CONTEXT_LINES`, ten lines on each side. It
+  does not settle owner decision (b) of pinned-frame-retrieval.
+- Pins survive a retrieval failure: the call keeps them, without retrieved chunks.
 
 ## Known evidence
 

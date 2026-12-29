@@ -1,0 +1,788 @@
+{
+ "fixture_set": "real_world",
+ "timestamp": "20260102T030405Z",
+ "git_sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+ "generator_model": "gpt-6-luna",
+ "embedding_model": "text-embedding-3-small",
+ "runs": 2,
+ "fixtures": {
+  "acme_no_orders": {
+   "repo_url": "https://github.com/acme/shop",
+   "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+   "frames": {
+    "total": 2,
+    "mapped": 1,
+    "unmapped": [
+     {
+      "file": "/usr/lib/python3.12/site-packages/django/core/handlers/base.py",
+      "line": 197,
+      "function": "_get_response",
+      "candidates": []
+     }
+    ]
+   },
+   "line_drift": {
+    "matches": 1,
+    "mismatches": []
+   },
+   "index": {
+    "files": 3,
+    "chunks": 4,
+    "estimated_cost_usd": 1.48e-06,
+    "reused": false
+   }
+  },
+  "acme_other_file": {
+   "repo_url": "https://github.com/acme/shop",
+   "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+   "frames": {
+    "total": 2,
+    "mapped": 1,
+    "unmapped": [
+     {
+      "file": "/usr/lib/python3.12/site-packages/django/core/handlers/base.py",
+      "line": 197,
+      "function": "_get_response",
+      "candidates": []
+     }
+    ]
+   },
+   "line_drift": {
+    "matches": 1,
+    "mismatches": []
+   },
+   "index": {
+    "files": 3,
+    "chunks": 4,
+    "estimated_cost_usd": 1.48e-06,
+    "reused": true
+   }
+  }
+ },
+ "calls": [
+  {
+   "fixture": "acme_no_orders",
+   "rag_enabled": false,
+   "run_index": 0,
+   "explanation": "Mocked explanation.",
+   "traceback": "Traceback (most recent call last):\n  File \"/usr/lib/python3.12/site-packages/django/core/handlers/base.py\", line 197, in _get_response\n    response = wrapped_callback(request, *callback_args, **callback_kwargs)\n  File \"/home/user/acme/src/shop/views.py\", line 3, in latest_order\n    return order.title\nAttributeError: 'NoneType' object has no attribute 'title'\n",
+   "latency_seconds": 1.5,
+   "prompt_tokens": 10,
+   "completion_tokens": 5,
+   "generation_error": null,
+   "generation_failed": false
+  },
+  {
+   "fixture": "acme_no_orders",
+   "rag_enabled": false,
+   "run_index": 1,
+   "explanation": "Mocked explanation.",
+   "traceback": "Traceback (most recent call last):\n  File \"/usr/lib/python3.12/site-packages/django/core/handlers/base.py\", line 197, in _get_response\n    response = wrapped_callback(request, *callback_args, **callback_kwargs)\n  File \"/home/user/acme/src/shop/views.py\", line 3, in latest_order\n    return order.title\nAttributeError: 'NoneType' object has no attribute 'title'\n",
+   "latency_seconds": 2.5,
+   "prompt_tokens": 10,
+   "completion_tokens": 5,
+   "generation_error": null,
+   "generation_failed": false
+  },
+  {
+   "fixture": "acme_no_orders",
+   "rag_enabled": true,
+   "run_index": 0,
+   "explanation": "Mocked explanation.",
+   "traceback": "Traceback (most recent call last):\n  File \"/usr/lib/python3.12/site-packages/django/core/handlers/base.py\", line 197, in _get_response\n    response = wrapped_callback(request, *callback_args, **callback_kwargs)\n  File \"/home/user/acme/src/shop/views.py\", line 3, in latest_order\n    return order.title\nAttributeError: 'NoneType' object has no attribute 'title'\n",
+   "latency_seconds": 3.5,
+   "prompt_tokens": 10,
+   "completion_tokens": 5,
+   "generation_error": null,
+   "generation_failed": false,
+   "retrieval": {
+    "top_k": 4,
+    "candidates": [
+     {
+      "file_path": "/app/checkouts/shop-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/src/shop/views.py",
+      "start_line": 1,
+      "end_line": 3,
+      "rank": 1,
+      "survived_cut": true,
+      "returned": true
+     },
+     {
+      "file_path": "/app/checkouts/shop-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/src/shop/orders.py",
+      "start_line": 5,
+      "end_line": 6,
+      "rank": 2,
+      "survived_cut": true,
+      "returned": true
+     },
+     {
+      "file_path": "/app/checkouts/shop-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/src/shop/orders.py",
+      "start_line": 1,
+      "end_line": 2,
+      "rank": 3,
+      "survived_cut": true,
+      "returned": false
+     },
+     {
+      "file_path": "/app/checkouts/shop-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/src/shop/models.py",
+      "start_line": 2,
+      "end_line": 3,
+      "rank": 4,
+      "survived_cut": true,
+      "returned": true
+     }
+    ]
+   },
+   "context": [
+    {
+     "path": "src/shop/views.py",
+     "start_line": 1,
+     "end_line": 3,
+     "text": "def latest_order(request):\n    order = find_latest_order(request)\n    return order.title"
+    },
+    {
+     "path": "src/shop/orders.py",
+     "start_line": 5,
+     "end_line": 6,
+     "text": "def title(order):\n    return order.title.strip()"
+    },
+    {
+     "path": "src/shop/models.py",
+     "start_line": 2,
+     "end_line": 3,
+     "text": "class Order:\n    pass"
+    }
+   ]
+  },
+  {
+   "fixture": "acme_no_orders",
+   "rag_enabled": true,
+   "run_index": 1,
+   "explanation": "Mocked explanation.",
+   "traceback": "Traceback (most recent call last):\n  File \"/usr/lib/python3.12/site-packages/django/core/handlers/base.py\", line 197, in _get_response\n    response = wrapped_callback(request, *callback_args, **callback_kwargs)\n  File \"/home/user/acme/src/shop/views.py\", line 3, in latest_order\n    return order.title\nAttributeError: 'NoneType' object has no attribute 'title'\n",
+   "latency_seconds": 4.5,
+   "prompt_tokens": 10,
+   "completion_tokens": 5,
+   "generation_error": null,
+   "generation_failed": false,
+   "retrieval": {
+    "top_k": 4,
+    "candidates": [
+     {
+      "file_path": "/app/checkouts/shop-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/src/shop/views.py",
+      "start_line": 1,
+      "end_line": 3,
+      "rank": 1,
+      "survived_cut": true,
+      "returned": true
+     },
+     {
+      "file_path": "/app/checkouts/shop-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/src/shop/orders.py",
+      "start_line": 5,
+      "end_line": 6,
+      "rank": 2,
+      "survived_cut": true,
+      "returned": true
+     },
+     {
+      "file_path": "/app/checkouts/shop-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/src/shop/orders.py",
+      "start_line": 1,
+      "end_line": 2,
+      "rank": 3,
+      "survived_cut": true,
+      "returned": false
+     },
+     {
+      "file_path": "/app/checkouts/shop-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/src/shop/models.py",
+      "start_line": 2,
+      "end_line": 3,
+      "rank": 4,
+      "survived_cut": true,
+      "returned": true
+     }
+    ]
+   },
+   "context": [
+    {
+     "path": "src/shop/views.py",
+     "start_line": 1,
+     "end_line": 3,
+     "text": "def latest_order(request):\n    order = find_latest_order(request)\n    return order.title"
+    },
+    {
+     "path": "src/shop/orders.py",
+     "start_line": 5,
+     "end_line": 6,
+     "text": "def title(order):\n    return order.title.strip()"
+    },
+    {
+     "path": "src/shop/models.py",
+     "start_line": 2,
+     "end_line": 3,
+     "text": "class Order:\n    pass"
+    }
+   ]
+  },
+  {
+   "fixture": "acme_other_file",
+   "rag_enabled": false,
+   "run_index": 0,
+   "explanation": "Mocked explanation.",
+   "traceback": "Traceback (most recent call last):\n  File \"/usr/lib/python3.12/site-packages/django/core/handlers/base.py\", line 197, in _get_response\n    response = wrapped_callback(request, *callback_args, **callback_kwargs)\n  File \"/home/user/acme/src/shop/views.py\", line 3, in latest_order\n    return order.title\nAttributeError: 'NoneType' object has no attribute 'title'\n",
+   "latency_seconds": 5.5,
+   "prompt_tokens": 10,
+   "completion_tokens": 5,
+   "generation_error": null,
+   "generation_failed": false
+  },
+  {
+   "fixture": "acme_other_file",
+   "rag_enabled": false,
+   "run_index": 1,
+   "explanation": "Mocked explanation.",
+   "traceback": "Traceback (most recent call last):\n  File \"/usr/lib/python3.12/site-packages/django/core/handlers/base.py\", line 197, in _get_response\n    response = wrapped_callback(request, *callback_args, **callback_kwargs)\n  File \"/home/user/acme/src/shop/views.py\", line 3, in latest_order\n    return order.title\nAttributeError: 'NoneType' object has no attribute 'title'\n",
+   "latency_seconds": 6.5,
+   "prompt_tokens": 10,
+   "completion_tokens": 5,
+   "generation_error": null,
+   "generation_failed": false
+  },
+  {
+   "fixture": "acme_other_file",
+   "rag_enabled": true,
+   "run_index": 0,
+   "explanation": "Mocked explanation.",
+   "traceback": "Traceback (most recent call last):\n  File \"/usr/lib/python3.12/site-packages/django/core/handlers/base.py\", line 197, in _get_response\n    response = wrapped_callback(request, *callback_args, **callback_kwargs)\n  File \"/home/user/acme/src/shop/views.py\", line 3, in latest_order\n    return order.title\nAttributeError: 'NoneType' object has no attribute 'title'\n",
+   "latency_seconds": 7.5,
+   "prompt_tokens": 10,
+   "completion_tokens": 5,
+   "generation_error": null,
+   "generation_failed": false,
+   "retrieval": {
+    "top_k": 4,
+    "candidates": [
+     {
+      "file_path": "/app/checkouts/shop-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/src/shop/views.py",
+      "start_line": 1,
+      "end_line": 3,
+      "rank": 1,
+      "survived_cut": true,
+      "returned": true
+     },
+     {
+      "file_path": "/app/checkouts/shop-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/src/shop/orders.py",
+      "start_line": 5,
+      "end_line": 6,
+      "rank": 2,
+      "survived_cut": true,
+      "returned": true
+     },
+     {
+      "file_path": "/app/checkouts/shop-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/src/shop/orders.py",
+      "start_line": 1,
+      "end_line": 2,
+      "rank": 3,
+      "survived_cut": true,
+      "returned": false
+     },
+     {
+      "file_path": "/app/checkouts/shop-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/src/shop/models.py",
+      "start_line": 2,
+      "end_line": 3,
+      "rank": 4,
+      "survived_cut": true,
+      "returned": true
+     }
+    ]
+   },
+   "context": [
+    {
+     "path": "src/shop/views.py",
+     "start_line": 1,
+     "end_line": 3,
+     "text": "def latest_order(request):\n    order = find_latest_order(request)\n    return order.title"
+    },
+    {
+     "path": "src/shop/orders.py",
+     "start_line": 5,
+     "end_line": 6,
+     "text": "def title(order):\n    return order.title.strip()"
+    },
+    {
+     "path": "src/shop/models.py",
+     "start_line": 2,
+     "end_line": 3,
+     "text": "class Order:\n    pass"
+    }
+   ]
+  },
+  {
+   "fixture": "acme_other_file",
+   "rag_enabled": true,
+   "run_index": 1,
+   "explanation": "Mocked explanation.",
+   "traceback": "Traceback (most recent call last):\n  File \"/usr/lib/python3.12/site-packages/django/core/handlers/base.py\", line 197, in _get_response\n    response = wrapped_callback(request, *callback_args, **callback_kwargs)\n  File \"/home/user/acme/src/shop/views.py\", line 3, in latest_order\n    return order.title\nAttributeError: 'NoneType' object has no attribute 'title'\n",
+   "latency_seconds": 8.5,
+   "prompt_tokens": 10,
+   "completion_tokens": 5,
+   "generation_error": null,
+   "generation_failed": false,
+   "retrieval": {
+    "top_k": 4,
+    "candidates": [
+     {
+      "file_path": "/app/checkouts/shop-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/src/shop/views.py",
+      "start_line": 1,
+      "end_line": 3,
+      "rank": 1,
+      "survived_cut": true,
+      "returned": true
+     },
+     {
+      "file_path": "/app/checkouts/shop-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/src/shop/orders.py",
+      "start_line": 5,
+      "end_line": 6,
+      "rank": 2,
+      "survived_cut": true,
+      "returned": true
+     },
+     {
+      "file_path": "/app/checkouts/shop-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/src/shop/orders.py",
+      "start_line": 1,
+      "end_line": 2,
+      "rank": 3,
+      "survived_cut": true,
+      "returned": false
+     },
+     {
+      "file_path": "/app/checkouts/shop-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/src/shop/models.py",
+      "start_line": 2,
+      "end_line": 3,
+      "rank": 4,
+      "survived_cut": true,
+      "returned": true
+     }
+    ]
+   },
+   "context": [
+    {
+     "path": "src/shop/views.py",
+     "start_line": 1,
+     "end_line": 3,
+     "text": "def latest_order(request):\n    order = find_latest_order(request)\n    return order.title"
+    },
+    {
+     "path": "src/shop/orders.py",
+     "start_line": 5,
+     "end_line": 6,
+     "text": "def title(order):\n    return order.title.strip()"
+    },
+    {
+     "path": "src/shop/models.py",
+     "start_line": 2,
+     "end_line": 3,
+     "text": "class Order:\n    pass"
+    }
+   ]
+  }
+ ],
+ "judge_model": "judge-test-model",
+ "seed": 7,
+ "timing": {
+  "generator_seconds": 12.5,
+  "judge_seconds": 34.5,
+  "judge_concurrency": 1
+ },
+ "judge_sources": {
+  "acme_no_orders": {
+   "sha256": "7d3a14be99e40af7115145ba7e9320a2980587001d4ed281826a88ea22d24bfc",
+   "text": "### src/shop/views.py:1-3\n```\ndef latest_order(request):\n    order = find_latest_order(request)\n    return order.title\n```",
+   "spans": [
+    [
+     "/app/checkouts/shop-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/src/shop/views.py",
+     1,
+     3
+    ]
+   ]
+  },
+  "acme_other_file": {
+   "sha256": "67ee3d36152667c7d821e130f0a95153f00e8ae0c93b070a6065c4961c45467e",
+   "text": "### src/shop/models.py:2-3\n```\nclass Order:\n    pass\n```\n\n### src/shop/views.py:1-3\n```\ndef latest_order(request):\n    order = find_latest_order(request)\n    return order.title\n```",
+   "spans": [
+    [
+     "/app/checkouts/shop-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/src/shop/models.py",
+     2,
+     3
+    ],
+    [
+     "/app/checkouts/shop-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/src/shop/views.py",
+     1,
+     3
+    ]
+   ]
+  }
+ },
+ "tallies": {
+  "wins_by_group": {
+   "fix_in_traceback": {
+    "rag_on": 2,
+    "rag_off": 0,
+    "tie": 0
+   },
+   "fix_outside_traceback": {
+    "rag_on": 1,
+    "rag_off": 0,
+    "tie": 0
+   },
+   "overall": {
+    "rag_on": 3,
+    "rag_off": 0,
+    "tie": 0
+   }
+  },
+  "question_yes_counts_by_group": {
+   "fix_in_traceback": {
+    "rag_on": {
+     "identifies_cause": 2,
+     "points_to_fix_location": 2,
+     "fix_would_work": 2,
+     "written_for_learner": 2,
+     "no_fabrication": 2
+    },
+    "rag_off": {
+     "identifies_cause": 2,
+     "points_to_fix_location": 0,
+     "fix_would_work": 0,
+     "written_for_learner": 0,
+     "no_fabrication": 0
+    }
+   },
+   "fix_outside_traceback": {
+    "rag_on": {
+     "identifies_cause": 1,
+     "points_to_fix_location": 1,
+     "fix_would_work": 1,
+     "written_for_learner": 1,
+     "no_fabrication": 1
+    },
+    "rag_off": {
+     "identifies_cause": 1,
+     "points_to_fix_location": 0,
+     "fix_would_work": 0,
+     "written_for_learner": 0,
+     "no_fabrication": 0
+    }
+   },
+   "overall": {
+    "rag_on": {
+     "identifies_cause": 3,
+     "points_to_fix_location": 3,
+     "fix_would_work": 3,
+     "written_for_learner": 3,
+     "no_fabrication": 3
+    },
+    "rag_off": {
+     "identifies_cause": 3,
+     "points_to_fix_location": 0,
+     "fix_would_work": 0,
+     "written_for_learner": 0,
+     "no_fabrication": 0
+    }
+   }
+  },
+  "claim_counts_by_group": {
+   "fix_in_traceback": {
+    "rag_on": 4,
+    "rag_off": 2
+   },
+   "fix_outside_traceback": {
+    "rag_on": 2,
+    "rag_off": 1
+   },
+   "overall": {
+    "rag_on": 6,
+    "rag_off": 3
+   }
+  },
+  "judge_failures": 1,
+  "skipped_pairs": 0,
+  "judge_retries": 0,
+  "judge_in_flight_retries": 0,
+  "overlap_split": {
+   "by_group": {
+    "fix_in_traceback": {
+     "overlap": {
+      "comparisons": 2,
+      "wins": {
+       "rag_on": 2,
+       "rag_off": 0,
+       "tie": 0
+      },
+      "no_fabrication": {
+       "rag_on": 2,
+       "rag_off": 0
+      },
+      "points_to_fix_location": {
+       "rag_on": 2,
+       "rag_off": 0
+      }
+     },
+     "no_overlap": {
+      "comparisons": 0,
+      "wins": {
+       "rag_on": 0,
+       "rag_off": 0,
+       "tie": 0
+      },
+      "no_fabrication": {
+       "rag_on": 0,
+       "rag_off": 0
+      },
+      "points_to_fix_location": {
+       "rag_on": 0,
+       "rag_off": 0
+      }
+     }
+    },
+    "fix_outside_traceback": {
+     "overlap": {
+      "comparisons": 1,
+      "wins": {
+       "rag_on": 1,
+       "rag_off": 0,
+       "tie": 0
+      },
+      "no_fabrication": {
+       "rag_on": 1,
+       "rag_off": 0
+      },
+      "points_to_fix_location": {
+       "rag_on": 1,
+       "rag_off": 0
+      }
+     },
+     "no_overlap": {
+      "comparisons": 0,
+      "wins": {
+       "rag_on": 0,
+       "rag_off": 0,
+       "tie": 0
+      },
+      "no_fabrication": {
+       "rag_on": 0,
+       "rag_off": 0
+      },
+      "points_to_fix_location": {
+       "rag_on": 0,
+       "rag_off": 0
+      }
+     }
+    }
+   },
+   "unknown": 0
+  },
+  "generation": {
+   "failures": 0,
+   "calls": 8
+  },
+  "retrieval": {
+   "failures": 0,
+   "calls": 4
+  }
+ },
+ "judgments": [
+  {
+   "fixture": "acme_no_orders",
+   "group": "fix_in_traceback",
+   "judge_failure": false,
+   "error": null,
+   "rag_on_is_a": true,
+   "winner": "A",
+   "winner_side": "rag_on",
+   "a": {
+    "claims": [
+     {
+      "claim": "order can be None",
+      "status": "verified"
+     },
+     {
+      "claim": "order can be None",
+      "status": "verified"
+     }
+    ],
+    "identifies_cause": true,
+    "points_to_fix_location": true,
+    "fix_would_work": true,
+    "written_for_learner": true,
+    "no_fabrication": true
+   },
+   "b": {
+    "claims": [
+     {
+      "claim": "title is a method",
+      "status": "contradicted"
+     }
+    ],
+    "identifies_cause": true,
+    "points_to_fix_location": false,
+    "fix_would_work": false,
+    "written_for_learner": false,
+    "no_fabrication": false
+   },
+   "reasoning": "A names the place.",
+   "prompt_tokens": 200,
+   "completion_tokens": 80,
+   "retries": 0,
+   "in_flight_retries": 0,
+   "run_index": 0,
+   "source_added": [
+    [
+     "src/shop/models.py",
+     2,
+     3
+    ],
+    [
+     "src/shop/orders.py",
+     5,
+     6
+    ]
+   ],
+   "overlap": "overlap"
+  },
+  {
+   "fixture": "acme_no_orders",
+   "group": "fix_in_traceback",
+   "judge_failure": false,
+   "error": null,
+   "rag_on_is_a": true,
+   "winner": "A",
+   "winner_side": "rag_on",
+   "a": {
+    "claims": [
+     {
+      "claim": "order can be None",
+      "status": "verified"
+     },
+     {
+      "claim": "order can be None",
+      "status": "verified"
+     }
+    ],
+    "identifies_cause": true,
+    "points_to_fix_location": true,
+    "fix_would_work": true,
+    "written_for_learner": true,
+    "no_fabrication": true
+   },
+   "b": {
+    "claims": [
+     {
+      "claim": "title is a method",
+      "status": "contradicted"
+     }
+    ],
+    "identifies_cause": true,
+    "points_to_fix_location": false,
+    "fix_would_work": false,
+    "written_for_learner": false,
+    "no_fabrication": false
+   },
+   "reasoning": "A names the place.",
+   "prompt_tokens": 200,
+   "completion_tokens": 80,
+   "retries": 0,
+   "in_flight_retries": 0,
+   "run_index": 1,
+   "source_added": [
+    [
+     "src/shop/models.py",
+     2,
+     3
+    ],
+    [
+     "src/shop/orders.py",
+     5,
+     6
+    ]
+   ],
+   "overlap": "overlap"
+  },
+  {
+   "fixture": "acme_other_file",
+   "group": "fix_outside_traceback",
+   "judge_failure": true,
+   "error": "response is not valid JSON: Expecting value: line 1 column 1 (char 0)",
+   "rag_on_is_a": false,
+   "winner": null,
+   "winner_side": null,
+   "a": null,
+   "b": null,
+   "reasoning": null,
+   "prompt_tokens": 200,
+   "completion_tokens": 80,
+   "retries": 0,
+   "in_flight_retries": 0,
+   "run_index": 0,
+   "source_added": [
+    [
+     "src/shop/orders.py",
+     5,
+     6
+    ]
+   ],
+   "overlap": "overlap"
+  },
+  {
+   "fixture": "acme_other_file",
+   "group": "fix_outside_traceback",
+   "judge_failure": false,
+   "error": null,
+   "rag_on_is_a": true,
+   "winner": "A",
+   "winner_side": "rag_on",
+   "a": {
+    "claims": [
+     {
+      "claim": "order can be None",
+      "status": "verified"
+     },
+     {
+      "claim": "order can be None",
+      "status": "verified"
+     }
+    ],
+    "identifies_cause": true,
+    "points_to_fix_location": true,
+    "fix_would_work": true,
+    "written_for_learner": true,
+    "no_fabrication": true
+   },
+   "b": {
+    "claims": [
+     {
+      "claim": "title is a method",
+      "status": "contradicted"
+     }
+    ],
+    "identifies_cause": true,
+    "points_to_fix_location": false,
+    "fix_would_work": false,
+    "written_for_learner": false,
+    "no_fabrication": false
+   },
+   "reasoning": "A names the place.",
+   "prompt_tokens": 200,
+   "completion_tokens": 80,
+   "retries": 0,
+   "in_flight_retries": 0,
+   "run_index": 1,
+   "source_added": [
+    [
+     "src/shop/orders.py",
+     5,
+     6
+    ]
+   ],
+   "overlap": "overlap"
+  }
+ ]
+}

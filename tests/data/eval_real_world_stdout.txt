@@ -1,0 +1,66 @@
+
+Real-world fixtures. Do not merge these numbers with the synthetic set's.
+  acme_no_orders: 1 of 2 frames mapped to the source; recorded lines: 1 match it, 0 drifted
+  acme_other_file: 1 of 2 frames mapped to the source; recorded lines: 1 match it, 0 drifted
+Retrieval failures: 0 of 4 RAG-on calls, which had the traceback alone
+JUDGE FAILURES: 1 of 4 comparisons have no verdict. This run is incomplete.
+
+generator: gpt-6-luna   judge: judge-test-model
+fixtures: 2   calls: 8   judgments: 4
+Generation failures: 0 of 8 calls
+Skipped pairs (generation failure, not judged): 0
+judge failures: 1
+
+Wins by group (this is the headline, not the aggregate):
+  Group fix_in_traceback -- the traceback names a file the fix is in: RAG-on 2, RAG-off 0, tie 0  (of 2)
+  Group fix_outside_traceback -- it names none of them: RAG-on 1, RAG-off 0, tie 0  (of 1)
+  Group overall: RAG-on 3, RAG-off 0, tie 0  (of 3)
+
+Per-question yes counts by group:
+  Group fix_in_traceback:
+    identifies_cause         rag_on=2    rag_off=2
+    points_to_fix_location   rag_on=2    rag_off=0
+    fix_would_work           rag_on=2    rag_off=0
+    written_for_learner      rag_on=2    rag_off=0
+    no_fabrication           rag_on=2    rag_off=0
+  Group fix_outside_traceback:
+    identifies_cause         rag_on=1    rag_off=1
+    points_to_fix_location   rag_on=1    rag_off=0
+    fix_would_work           rag_on=1    rag_off=0
+    written_for_learner      rag_on=1    rag_off=0
+    no_fabrication           rag_on=1    rag_off=0
+  Group overall:
+    identifies_cause         rag_on=3    rag_off=3
+    points_to_fix_location   rag_on=3    rag_off=0
+    fix_would_work           rag_on=3    rag_off=0
+    written_for_learner      rag_on=3    rag_off=0
+    no_fabrication           rag_on=3    rag_off=0
+
+Claims recorded per side (0 across the board means the judge never checked):
+  Group fix_in_traceback: rag_on=4    rag_off=2
+  Group fix_outside_traceback: rag_on=2    rag_off=1
+  Group overall: rag_on=6    rag_off=3
+
+Split by overlap with the judge source (PROVISIONAL: the judge is not yet calibrated; raw counts):
+  Group fix_in_traceback overlap: comparisons=2 wins rag_on=2 rag_off=0 tie=0; no_fabrication yes rag_on=2 rag_off=0; points_to_fix_location yes rag_on=2 rag_off=0
+  Group fix_in_traceback no_overlap: comparisons=0 wins rag_on=0 rag_off=0 tie=0; no_fabrication yes rag_on=0 rag_off=0; points_to_fix_location yes rag_on=0 rag_off=0
+  Group fix_outside_traceback overlap: comparisons=1 wins rag_on=1 rag_off=0 tie=0; no_fabrication yes rag_on=1 rag_off=0; points_to_fix_location yes rag_on=1 rag_off=0
+  Group fix_outside_traceback no_overlap: comparisons=0 wins rag_on=0 rag_off=0 tie=0; no_fabrication yes rag_on=0 rag_off=0; points_to_fix_location yes rag_on=0 rag_off=0
+  unknown overlap (excluded from the cells above): 0
+
+Wall-clock time by phase:
+  generator: 12.5s (sequential)
+  judge: 34.5s (concurrency 1, 0 retries)
+
+Latency:
+  rag_off: mean 4.00s, p50 4.00s (n=4)
+  rag_on: mean 6.00s, p50 6.00s (n=4)
+
+Token usage:
+  Generator:
+    rag_off: prompt=40 completion=20 (~$0.0000)
+    rag_on: prompt=40 completion=20 (~$0.0000)
+    generator cost: ~$0.0000
+  Judge:
+    prompt=800 completion=320 (no pricing entry for this model)
+  estimated total (generator + judge): ~$0.0000

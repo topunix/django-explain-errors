@@ -6,11 +6,14 @@ synthetic harness. What the judge sees and does not see is described in
 "Real-world fixtures" in evals/METHODOLOGY.md.
 """
 import ast
+import random
+import statistics
 from collections import defaultdict, namedtuple
 from itertools import chain
 from operator import itemgetter
 
 from evals.judge import format_source_section
+from evals.real_world.arms import arm_of, arms_of
 from evals.real_world.audit import definitions_named, fix_line_finder
 from evals.real_world.frames import innermost_frame
 from evals.real_world.rejudge import pair_of
@@ -54,7 +57,7 @@ JudgeFixture = namedtuple(
 
 
 class JudgeSourceError(Exception):
-    """The judge would be shown a line of the fix."""
+    """The judge, or the generator, would be shown a line of the fix."""
 
 
 def judge_fixture(fixture):
@@ -86,7 +89,10 @@ def judge_segments(fixture, checkout, mapped):
         for (path, start, end), text in texts.items()
         if not any(_lies_within((path, start, end), other) for other in whole)
     ]
-    _check_no_fix_lines(fixture, segments)
+    check_no_fix_lines(
+        fixture, [fixture.expected_cause, *(segment.content for segment in segments)],
+        "LEAK to the judge",
+    )
     return segments
 
 
@@ -168,14 +174,17 @@ def _lies_within(span, other):
     return span != other and path == other_path and other_start <= start and end <= other_end
 
 
-def _check_no_fix_lines(fixture, segments):
+def check_no_fix_lines(fixture, texts, finding):
+    """Raise JudgeSourceError if one of `texts` has a line that the fix adds, by the
+    audit's rules. `finding` says in the message what is wrong then.
+    """
     find_fix_lines = fix_line_finder(fixture)
-    shown = "\n".join([fixture.expected_cause, *(segment.content for segment in segments)])
+    shown = "\n".join(texts)
     found = {fix_line for line in shown.split("\n") for fix_line in find_fix_lines(line)}
     leaks = sorted(found.difference(fixture.realistic_lines))
     if leaks:
         raise JudgeSourceError(
-            "\n".join(f"{fixture.name}: LEAK to the judge: {leak}" for leak in leaks)
+            "\n".join(f"{fixture.name}: {finding}: {leak}" for leak in leaks)
         )
 
 
@@ -272,6 +281,53 @@ def judge_calls(
     return source_texts, tag_overlap(judgments, calls, segments_by_fixture)
 
 
+# What there is to judge of a comparison: its calls, and the other two as for
+# judge_calls().
+ToJudge = namedtuple("ToJudge", ["calls", "positions", "contexts"])
+
+
+def judge_comparisons(fixtures, compared, segments_by_fixture, concurrency, seed):
+    """Judge several comparisons. `compared` is {Comparison: ToJudge}. Returns
+    {Comparison: judgments}, each judgment with its "candidate" and "baseline".
+
+    The positions that are not settled are drawn from one generator, by comparison
+    in the order of `compared`, then by fixture, then by run.
+    """
+    rng = random.Random(seed)
+    judged = {}
+    for comparison, (calls, positions, contexts) in compared.items():
+        sides = comparison.as_sides(calls)
+        _, judgments = judge_calls(
+            fixtures, sides, segments_by_fixture, concurrency, seed,
+            draw_positions(fixtures, sides, positions, rng), contexts,
+        )
+        judged[comparison] = [{**judgment, **comparison._asdict()} for judgment in judgments]
+    return judged
+
+
+def draw_positions(fixtures, calls, settled, rng):
+    """{pair: whether the candidate is explanation A} for the pairs in `calls`, in
+    the order of judge_all(). Nothing is drawn for those in `settled`.
+    """
+    pairs = [
+        (fixture.name, run_index)
+        for fixture in fixtures
+        for run_index in sorted({c["run_index"] for c in calls if c["fixture"] == fixture.name})
+    ]
+    return {pair: settled[pair] if pair in settled else rng.random() < 0.5 for pair in pairs}
+
+
+def tally_comparisons(judged, calls):
+    """The results file's "tallies": the tally() of the only comparison in `judged`,
+    {Comparison: judgments}, or if there are several, of each by its key.
+    """
+    tallies = {
+        comparison.key: tally(judgments, comparison.calls_in(calls))
+        for comparison, judgments in judged.items()
+    }
+    return tallies if len(tallies) > 1 else next(iter(tallies.values()))
+
+
 def tally(judgments, calls):
     """The results file's "tallies". The counts by group also have them OVERALL."""
     by_group = tally_judgments(judgments, GROUP_LABELS)
@@ -291,8 +347,32 @@ def tally(judgments, calls):
 
 
 def tally_retrieval(calls):
-    """Count the RAG-on calls where retrieval failed, which the package answers
-    from the traceback alone.
+    """Count the RAG-on calls where retrieval failed, whose prompt then has only the
+    traceback and, in an arm that pins source, the pins.
     """
     rag_on = [call for call in calls if call["rag_enabled"]]
     return {"failures": sum(call["retrieval"] is None for call in rag_on), "calls": len(rag_on)}
+
+
+def describe_arms(calls):
+    """Yield a line to print about the calls of each arm. The means are over the calls
+    that have a token count.
+    """
+    for arm in arms_of(calls):
+        of_arm = [call for call in calls if arm_of(call) == arm]
+        failures = tally_generation(of_arm)["failures"]
+        parts = [f"{len(of_arm)} calls", f"{failures} generation failures"]
+        if of_arm[0]["rag_enabled"]:
+            parts.append(f"{tally_retrieval(of_arm)['failures']} retrieval failures")
+        latency = statistics.median(call["latency_seconds"] for call in of_arm)
+        parts.append(f"median latency {latency:.2f}s")
+        parts += [
+            f"mean {kind} tokens {_mean_tokens(of_arm, kind)}" for kind in ("prompt", "completion")
+        ]
+        yield f"{arm}: {', '.join(parts)}"
+
+
+def _mean_tokens(calls, kind):
+    """The mean of the token counts that `calls` have, as text to print."""
+    counts = [call[f"{kind}_tokens"] for call in calls if call[f"{kind}_tokens"] is not None]
+    return f"{statistics.mean(counts):.0f}" if counts else "not captured"
