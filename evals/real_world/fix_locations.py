@@ -179,15 +179,20 @@ def format_report(calls, spans, groups):
 
 def _spans_in(fixture, checkout):
     """{location: [(path, start_line, end_line), ...]} for the expected fix
-    locations of `fixture`, with the paths in `checkout`.
+    locations of `fixture`, with the paths in `checkout`. Raises FixtureError
+    naming every location whose name is not in its file.
     """
-    return {
+    spans = {
         location: [
             (str(checkout / path), start, end)
             for path, start, end in fix_location_spans(location, checkout)
         ]
         for location in fixture.expected_fix_locations
     }
+    missing = [location for location, found in spans.items() if not found]
+    if missing:
+        raise FixtureError(f"{fixture.name}: not in its source: {', '.join(missing)}")
+    return spans
 
 
 def load(path, fixtures_dir, checkouts_dir):

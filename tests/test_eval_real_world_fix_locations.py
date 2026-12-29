@@ -258,6 +258,13 @@ class CommandTest(CountingTestCase):
         self.save(fixtures={"gone": {"commit": FIXTURE["pre_fix_sha"]}})
         self.assert_exits("gone: there is no such fixture any more")
 
+    def test_a_fix_location_that_is_not_in_the_source(self):
+        missing = ["src/shop/views.py:gone", "src/shop/models.py:Order.gone"]
+        values = {**FIXTURE, "expected_fix_locations": missing}
+        path = self.fixtures_dir / FIXTURE["name"] / "fixture.json"
+        path.write_text(json.dumps(values), encoding="utf-8")
+        self.assert_exits(f"{FIXTURE['name']}: not in its source: {', '.join(missing)}")
+
     def test_a_file_that_is_not_of_the_real_world_set(self):
         self.save(fixture_set="synthetic")
         result = subprocess.run(
