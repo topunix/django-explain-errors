@@ -222,26 +222,29 @@ def _distinct(chunks):
     """The (span, text) of each of `chunks`, once and in order. Of one that was
     cut in one prompt, only the longest text.
     """
-    distinct = {
-        ((chunk["path"], chunk["start_line"], chunk["end_line"]), chunk["text"])
-        for chunk in chunks
-    }
+    texts_by_span = defaultdict(set)
+    for chunk in chunks:
+        span = chunk["path"], chunk["start_line"], chunk["end_line"]
+        texts_by_span[span].add(chunk["text"])
+    return [
+        (span, text)
+        for span, texts in sorted(texts_by_span.items())
+        for text in sorted(texts)
+        if not _is_shorter_copy(text, texts)
+    ]
 
-    def is_shorter_copy(span, text):
-        # Another text for the same span can also be another piece of one long
-        # line. Both are kept then.
-        return text.endswith(PACKAGE_CUT_NOTE) and any(
-            other != text and other.startswith(text[:-len(PACKAGE_CUT_NOTE)])
-            for other_span, other in distinct if other_span == span
-        )
 
-    return sorted(chunk for chunk in distinct if not is_shorter_copy(*chunk))
+def _is_shorter_copy(text, texts):
+    """Whether `text` was cut, and another of `texts`, which have the same span,
+    has more of it. One that does not is another piece of the same long line.
+    """
+    body = text.removesuffix(PACKAGE_CUT_NOTE)
+    return body != text and any(other != text and other.startswith(body) for other in texts)
 
 
 def _with_cut_marker(text):
-    if not text.endswith(PACKAGE_CUT_NOTE):
-        return text
-    return f"{text[:-len(PACKAGE_CUT_NOTE)]}\n{CUT_MARKER}"
+    body = text.removesuffix(PACKAGE_CUT_NOTE)
+    return text if body == text else f"{body}\n{CUT_MARKER}"
 
 
 def judge_calls(
@@ -263,8 +266,9 @@ def judge_calls(
         concurrency=concurrency, seed=seed, source_texts=source_texts, positions=positions,
         comparison_texts={pair: text for pair, (text, _) in sources.items()},
     )
+    added = {pair: spans for pair, (_, spans) in sources.items()}
     for judgment in judgments:
-        _, judgment["source_added"] = sources.get(pair_of(judgment), (None, []))
+        judgment["source_added"] = added.get(pair_of(judgment), [])
     return source_texts, tag_overlap(judgments, calls, segments_by_fixture)
 
 
