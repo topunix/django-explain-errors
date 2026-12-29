@@ -8,11 +8,13 @@ No code from the checkout is imported or run.
 import sys
 import time
 from contextlib import contextmanager
+from pathlib import Path
 from types import SimpleNamespace, TracebackType
 from unittest.mock import patch
 
 from evals.real_world.tracebacks import is_library_file, parse_traceback
 from evals.run import _capture_call, is_generation_failure
+from explain_errors.rag.retriever import format_chunks_for_prompt
 
 
 def build_exception(fixture, mapped, checkout):
@@ -74,21 +76,49 @@ def _file_for_truncation(frame, path):
     return "site-packages" if is_library_file(frame.file) else frame.file
 
 
-def explain(middleware, fixture, mapped, exception):
-    """The explanation of `exception`, or None if the model gave none."""
-    with recorded_text(fixture, mapped):
+def explain(middleware, fixture, mapped, checkout, exception):
+    """The explanation of `exception`, or None if the model gave none, and the
+    retrieved chunks that the prompt for it carried (see carried_chunks()).
+    """
+    with recorded_text(fixture, mapped), patch(
+        "explain_errors.middleware.format_chunks_for_prompt", wraps=format_chunks_for_prompt
+    ) as formatting:
         prompt = middleware._build_prompt(exception)
-    return middleware._generate_explanation(prompt)
+    # Not called if RAG is off or retrieval failed.
+    context = list(carried_chunks(*formatting.call_args.args, checkout)) if formatting.called else []
+    return middleware._generate_explanation(prompt), context
 
 
-def record_call(middleware, fixture, mapped, exception, rag_enabled, run_index):
+def carried_chunks(chunks, max_chars, checkout):
+    """Yield, for each of `chunks` with text in the section that the package
+    makes of them, its path in the checkout, its lines and that text. The section
+    is cut at `max_chars`. The text of a chunk that is cut there ends as the
+    section does, with the package's own note of it, and later ones are left out.
+    """
+    section = format_chunks_for_prompt(chunks, max_chars)
+    for count, chunk in enumerate(chunks, start=1):
+        # With this chunk as the last one, an uncut section ends with its text.
+        end = len(format_chunks_for_prompt(chunks[:count], sys.maxsize))
+        start = end - len(chunk["chunk_text"])
+        if start >= max_chars:
+            return
+        yield {
+            "path": Path(chunk["file_path"]).relative_to(checkout).as_posix(),
+            "start_line": chunk["start_line"],
+            "end_line": chunk["end_line"],
+            "text": section[start:end] if end <= max_chars else section[start:],
+        }
+
+
+def record_call(middleware, fixture, mapped, checkout, exception, rag_enabled, run_index):
     """Explain `exception` once, under the current settings. Returns the fields
     that evals/run.py records for a call, except for "group" and "status_code":
-    there is no request here.
+    there is no request here. A RAG-on call also has "context", the chunks that
+    its prompt carried.
     """
     start = time.perf_counter()
-    explanation, captured = _capture_call(
-        lambda: explain(middleware, fixture, mapped, exception)
+    (explanation, context), captured = _capture_call(
+        lambda: explain(middleware, fixture, mapped, checkout, exception)
     )
     call = {
         "fixture": fixture.name,
@@ -104,4 +134,5 @@ def record_call(middleware, fixture, mapped, exception, rag_enabled, run_index):
     call["generation_failed"] = is_generation_failure(call)
     if rag_enabled:
         call["retrieval"] = captured["retrieval"]
+        call["context"] = context
     return call

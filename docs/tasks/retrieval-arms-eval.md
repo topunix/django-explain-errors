@@ -7,8 +7,12 @@ entry does not say.
 ## PR sequence
 
 1. The fix-location report, `evals/real_world/fix_locations.py`.
-2. The arm switch plus arm (c), ast + RAG, as sub-arms (c1) and (c2),
-   harness-side, with the judge shown each arm's retrieved context.
+2. Arm (c), in two parts:
+   - 2a. The judge is shown the retrieved context, on the real-world set. One
+     real-world run follows it, to re-baseline arm (a) against RAG-off under the
+     new judge source.
+   - 2b. The arm switch plus arm (c), ast + RAG, as sub-arms (c1) and (c2),
+     harness-side, each judged head-to-head against arm (a).
 3. Later PRs: arm (f), then (b), then (d) and (e), and the new synthetic
    fixtures.
 
@@ -36,7 +40,7 @@ A call's own state is the best state among its locations, in the order above.
 
 ## Decisions
 
-Dated 2026-12-28. Both are topunix's decisions.
+Dated 2026-12-28. All are topunix's decisions.
 
 - Arm (c) goes before arm (f). At chunk level, ranking misses (15, or 18 with
   those dropped by dedup) do not outnumber recall misses (21).
@@ -45,6 +49,14 @@ Dated 2026-12-28. Both are topunix's decisions.
   in the innermost project frame in 4 of the 13 missed fixtures and in another
   project frame in 5. This also gathers the evidence for owner decision (a) of
   pinned-frame-retrieval in `docs/roadmap.md`; it does not make that decision.
+- PR 2 is split into 2a and 2b, so that the change to the judge's source is
+  measured apart from the new arms.
+- The judge's source for a comparison is shared: the fixture's fixed segments plus
+  the context of both calls, as one section that does not say which side had which
+  chunk.
+- (c1) and (c2) are judged head-to-head against arm (a), not against RAG-off.
+- The judge is shown the retrieved context on the real-world set only for now. The
+  synthetic harness is unchanged.
 
 ## Known evidence
 

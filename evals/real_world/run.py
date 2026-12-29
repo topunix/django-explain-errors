@@ -41,6 +41,7 @@ from evals.real_world.judging import (  # noqa: E402
     JudgeSourceError,
     judge_calls,
     judge_segments,
+    pair_contexts,
     tally,
     tally_retrieval,
 )
@@ -126,7 +127,9 @@ def replay(middleware, prepared, index, runs):
             **index_settings(fixture, checkout, index.path),
         ):
             calls += [
-                record_call(middleware, fixture, mapped, exception, rag_enabled, run_index)
+                record_call(
+                    middleware, fixture, mapped, checkout, exception, rag_enabled, run_index
+                )
                 for run_index in range(runs)
             ]
     return calls
@@ -252,14 +255,14 @@ def _write_results(results, results_dir):
     return path
 
 
-def judge(fixtures, calls, segments, args, generator_seconds, positions=None):
+def judge(fixtures, calls, segments, args, generator_seconds, positions=None, contexts=None):
     """Have the judge compare the explanations. Returns what that adds to the
-    results. `positions` are as for judge_all().
+    results. `positions` and `contexts` are as for judge_calls().
     """
     print(f"Judging (concurrency {args.judge_concurrency})...")
     start = time.perf_counter()
     source_texts, judgments = judge_calls(
-        fixtures, calls, segments, args.judge_concurrency, args.seed, positions
+        fixtures, calls, segments, args.judge_concurrency, args.seed, positions, contexts
     )
     return {
         "judge_model": get_judge_model(),
@@ -304,9 +307,14 @@ def rejudge(args, fixtures, checkouts_dir):
         relocate_retrieval(call, checkouts[call["fixture"]])
         for call in saved["calls"] if pair_of(call) in pairs
     ]
+    contexts = pair_contexts(saved["calls"])
+    if contexts is None:
+        print("The file does not say what the prompts carried: judging on the fixed source alone.")
     # Nothing is explained here. A file made with --no-judge has no timing.
     generator_seconds = saved.get("timing", {}).get("generator_seconds", 0.0)
-    judged = judge(fixtures, calls, segments, args, generator_seconds, recorded_positions(saved))
+    judged = judge(
+        fixtures, calls, segments, args, generator_seconds, recorded_positions(saved), contexts
+    )
     judgments = merge_judgments(saved, judged["judgments"])
     count = sum(not judgment.get("judgment_skipped") for judgment in judged["judgments"])
     print(f"Judged {count} of the {len(judgments)} pairs in {args.rejudge}")
@@ -434,7 +442,9 @@ def main(
         "calls": calls,
     }
     if args.judge:
-        results.update(judge(fixtures, calls, segments, args, generator_seconds))
+        results.update(judge(
+            fixtures, calls, segments, args, generator_seconds, contexts=pair_contexts(calls)
+        ))
     return _finish(results, results_dir)
 
 

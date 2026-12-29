@@ -13,13 +13,17 @@ from evals.real_world import judging
 from evals.real_world.frames import map_frames
 from evals.real_world.judging import (
     CUT_MARKER,
+    PACKAGE_CUT_NOTE,
     JudgeSourceError,
+    comparison_source,
     judge_calls,
     judge_fixture,
     judge_segments,
+    pair_contexts,
     tally,
 )
 from evals.real_world.loader import RealWorldFixture, diff_lines
+from explain_errors.rag.retriever import format_chunks_for_prompt
 from tests._eval_real_world_e2e_runner import judge_reply
 from tests.test_eval_real_world import FIX_DIFF, FIXTURE, TRACEBACK, VIEWS
 
@@ -209,6 +213,102 @@ class FixIsNotShownTest(JudgingTestCase):
         self.assertEqual(self.labels("empty.py:empty", fix_diff=diff)[0], "empty.py:1-2")
 
 
+def _chunk(path, start, end, text="# text"):
+    return {"path": f"src/shop/{path}", "start_line": start, "end_line": end, "text": text}
+
+
+class ComparisonSourceTest(JudgingTestCase):
+
+    def shown(self, chunks, *locations, **changes):
+        """The (label, content) of what the judge is shown, and what was added."""
+        text, added = comparison_source(self.segments(*locations, **changes), chunks)
+        parts = [part.partition("\n```\n") for part in text.split("### ")[1:]]
+        return [
+            (label.partition("src/shop/")[2], content.partition("\n```")[0])
+            for label, _, content in parts
+        ], added
+
+    def labels_shown(self, *args, **changes):
+        return [label for label, _ in self.shown(*args, **changes)[0]]
+
+    def test_the_order_is_by_path_then_line(self):
+        chunks = [
+            _chunk("views.py", 10, 12), _chunk("models.py", 6, 7), _chunk("models.py", 30, 31),
+            _chunk("models.py", 4, 25), _chunk("admin.py", 100, 101), _chunk("admin.py", 9, 9),
+        ]
+        locations = ("views.py:latest_order", "models.py:Order")
+        labels = [
+            "admin.py:9-9", "admin.py:100-101", "models.py:4-25", "models.py:6-7",
+            "models.py:10-22", "models.py:30-31", "views.py:1-3", "views.py:10-12",
+        ]
+        self.assertEqual(self.labels_shown(chunks, *locations), labels)
+        # Whatever the order they were retrieved in, and whoever had them.
+        self.assertEqual(
+            comparison_source(self.segments(*locations), chunks[::-1]),
+            comparison_source(self.segments(*locations), chunks),
+        )
+
+    def test_what_was_added(self):
+        shown, added = self.shown(
+            [_chunk("models.py", 6, 7, "def title"), _chunk("admin.py", 9, 9)], "views.py:latest_order"
+        )
+        self.assertEqual(shown[1], ("models.py:6-7", "def title"))
+        self.assertEqual(added, [["src/shop/admin.py", 9, 9], ["src/shop/models.py", 6, 7]])
+
+    def test_nothing_to_add(self):
+        shown, added = self.shown([], "views.py:latest_order", "models.py:Order")
+        self.assertEqual([label for label, _ in shown], ["models.py:10-22", "views.py:1-3"])
+        self.assertEqual(added, [])
+
+    def test_a_chunk_that_both_prompts_carried(self):
+        chunk = _chunk("models.py", 6, 7)
+        _, added = self.shown([chunk, dict(chunk)], "views.py:latest_order")
+        self.assertEqual(added, [["src/shop/models.py", 6, 7]])
+
+    def test_a_chunk_within_a_whole_segment(self):
+        chunks = [
+            _chunk("models.py", 10, 22), _chunk("models.py", 21, 22), _chunk("models.py", 21, 23),
+            _chunk("models.py", 9, 22), _chunk("admin.py", 21, 22),
+        ]
+        _, added = self.shown(chunks, "models.py:Order")
+        self.assertEqual(
+            added,
+            [["src/shop/admin.py", 21, 22], ["src/shop/models.py", 9, 22], ["src/shop/models.py", 21, 23]],
+        )
+
+    def test_a_chunk_within_a_cut_segment(self):
+        with patch.object(judging, "MAX_SEGMENT_CHARS", 60):
+            _, added = self.shown([_chunk("models.py", 21, 22)], "models.py:Order")
+        self.assertEqual(added, [["src/shop/models.py", 21, 22]])
+
+    def test_a_cut_chunk_ends_with_the_marker(self):
+        cut = _chunk("models.py", 6, 7, "def title(or" + PACKAGE_CUT_NOTE)
+        shown, _ = self.shown([cut], "views.py:latest_order")
+        self.assertEqual(shown[0], ("models.py:6-7", f"def title(or\n{CUT_MARKER}"))
+
+    def test_the_longest_of_several_cuts(self):
+        """One side can have had room for more of a chunk than the other."""
+        texts = ["def" + PACKAGE_CUT_NOTE, "def title(or" + PACKAGE_CUT_NOTE, "def title(order): 1"]
+        for given, shown_text in (
+            (texts[:2], f"def title(or\n{CUT_MARKER}"), (texts, "def title(order): 1")
+        ):
+            for order in (given, given[::-1]):
+                with self.subTest(order):
+                    chunks = [_chunk("models.py", 6, 7, text) for text in order]
+                    shown, added = self.shown(chunks, "views.py:latest_order")
+                    self.assertEqual(shown[0], ("models.py:6-7", shown_text))
+                    self.assertEqual(len(added), 1)
+
+    def test_pieces_of_one_long_line_are_not_the_same_chunk(self):
+        chunks = [_chunk("order.html", 1, 1, "x" * 5), _chunk("order.html", 1, 1, "x" * 3)]
+        _, added = self.shown(chunks, "views.py:latest_order")
+        self.assertEqual(added, [["src/shop/order.html", 1, 1]] * 2)
+
+    def test_the_packages_note_of_a_cut(self):
+        chunk = {"file_path": "a.py", "start_line": 1, "end_line": 1, "chunk_text": "x" * 100}
+        self.assertTrue(format_chunks_for_prompt([chunk], 60).endswith(f"x{PACKAGE_CUT_NOTE}"))
+
+
 def _call(run_index, rag_enabled, explanation="It is `None`.", chunk=None):
     call = {
         "fixture": FIXTURE["name"], "run_index": run_index, "rag_enabled": rag_enabled,
@@ -221,9 +321,9 @@ def _call(run_index, rag_enabled, explanation="It is `None`.", chunk=None):
 
 class JudgeCallsTest(JudgingTestCase):
 
-    def judge(self, fixture, calls, replies):
+    def judge(self, fixture, calls, replies, **options):
         """The judgments, and the prompts that led to them. `replies` are what
-        the judge answers, in order.
+        the judge answers, in order. `options` are for judge_calls().
         """
         client = MagicMock()
         client.chat.completions.create.side_effect = [
@@ -239,7 +339,9 @@ class JudgeCallsTest(JudgingTestCase):
         with patch("evals.judge.get_judge_client", return_value=client), patch(
             "evals.judge.get_judge_model", return_value="m"
         ), patch("evals.judge._jitter_rng.uniform", return_value=0):
-            texts, judgments = judge_calls([fixture], calls, segments, concurrency=1, seed=7)
+            texts, judgments = judge_calls(
+                [fixture], calls, segments, concurrency=1, seed=7, **options
+            )
         prompts = [
             call.kwargs["messages"][0]["content"]
             for call in client.chat.completions.create.call_args_list
@@ -277,6 +379,67 @@ class JudgeCallsTest(JudgingTestCase):
         added, _ = diff_lines(fixture.fix_diff)
         self.assertEqual({line for line in added if line in prompt}, {realistic})
         self.assertNotIn(fixture.fix_diff, prompt)
+
+    CONTEXT = [_chunk("views.py", 1, 3), _chunk("models.py", 6, 7, "def title(order): 1")]
+
+    def calls_with_context(self, context=CONTEXT, runs=1):
+        """Pairs of calls whose RAG-on prompt carried `context`."""
+        chunk = self.chunk("src/shop/models.py", 6, 7)
+        return [
+            call for run_index in range(runs) for call in (
+                _call(run_index, False), {**_call(run_index, True, chunk=chunk), "context": context}
+            )
+        ]
+
+    def test_the_context_is_shown_the_same_whichever_side_is_a(self):
+        calls = self.calls_with_context()
+        [expected] = {
+            section
+            for rag_on_is_a in (True, False)
+            for prompt in self.judge(
+                self.fixture(), calls, [judge_reply()], contexts=pair_contexts(calls),
+                positions={(FIXTURE["name"], 0): rag_on_is_a},
+            )[2]
+            for section in [
+                prompt.partition("## Relevant project source\n\n")[2].partition("\n\n## Explanation A")[0]
+            ]
+        }
+        self.assertEqual(
+            expected,
+            "### src/shop/models.py:6-7\n```\ndef title(order): 1\n```\n\n"
+            f"### src/shop/views.py:1-3\n```\n{VIEWS}```",
+        )
+
+    def test_the_context_of_both_calls_of_a_pair(self):
+        """As when two arms with retrieval are compared."""
+        calls = self.calls_with_context(runs=2)
+        calls[0]["context"] = [_chunk("admin.py", 1, 2), self.CONTEXT[1]]
+        _, judgments, prompts = self.judge(
+            self.fixture(), calls, [judge_reply()] * 2, contexts=pair_contexts(calls)
+        )
+        admin, models = ["src/shop/admin.py", 1, 2], ["src/shop/models.py", 6, 7]
+        self.assertEqual([j["source_added"] for j in judgments], [[admin, models], [models]])
+        self.assertEqual(["admin.py:1-2" in prompt for prompt in prompts], [True, False])
+
+    def test_the_overlap_and_the_fixtures_source_are_without_the_context(self):
+        calls = self.calls_with_context()
+        texts, [judgment], _ = self.judge(
+            self.fixture(), calls, [judge_reply()], contexts=pair_contexts(calls)
+        )
+        # The retrieved chunk is all of what was added.
+        self.assertEqual(judgment["source_added"], [["src/shop/models.py", 6, 7]])
+        self.assertEqual(judgment["overlap"], "no_overlap")
+        before, [judgment], _ = self.judge(self.fixture(), calls, [judge_reply()])
+        self.assertEqual(texts, before)
+        self.assertEqual((judgment["source_added"], judgment["overlap"]), ([], "no_overlap"))
+
+    def test_a_call_whose_retrieval_failed(self):
+        calls = self.calls_with_context(context=[])
+        texts, [judgment], [prompt] = self.judge(
+            self.fixture(), calls, [judge_reply()], contexts=pair_contexts(calls)
+        )
+        self.assertEqual(judgment["source_added"], [])
+        self.assertIn(texts[FIXTURE["name"]], prompt)
 
     def test_the_group(self):
         for fix_in_traceback, group in (

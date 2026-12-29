@@ -4,6 +4,7 @@ No network and no model: the source repository is made up and created in a
 temporary directory, and every client is a mock.
 """
 import contextlib
+import hashlib
 import io
 import json
 import os
@@ -14,10 +15,12 @@ import tempfile
 import traceback
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from django.test import override_settings
 
+from evals.judge import build_judge_prompt
 from evals.real_world import index as index_module
 from evals.real_world import rejudge
 from evals.real_world import run as run_module
@@ -28,6 +31,7 @@ from evals.real_world.frames import (
     map_frames,
 )
 from evals.real_world.index import IndexBuildError, get_index, index_settings
+from evals.real_world.judging import judge_fixture
 from evals.real_world.loader import RealWorldFixture, diff_lines
 from evals.real_world.replay import build_exception, record_call, recorded_text
 from evals.run import _git_sha, comparison_overlap
@@ -303,7 +307,7 @@ class PromptTest(ClientTestCase):
 
     TRACEBACK = LONG_TRACEBACK.replace("'title'\n", "'title' password=hunter2\n")
 
-    def call(self, rag_enabled):
+    def call(self, rag_enabled, **settings):
         """The prompt sent to the model, and the record of the call."""
         fixture = self.fixture(
             self.TRACEBACK,
@@ -315,10 +319,11 @@ class PromptTest(ClientTestCase):
             index_path = self.get_index()[0].path
         mapped = map_frames(fixture, checkout)
         with override_settings(
-            EXPLAIN_ERRORS_RAG_ENABLED=rag_enabled, **index_settings(fixture, checkout, index_path)
+            EXPLAIN_ERRORS_RAG_ENABLED=rag_enabled,
+            **{**index_settings(fixture, checkout, index_path), **settings},
         ):
             record = record_call(
-                ExplainErrorsMiddleware(get_response=None), fixture, mapped,
+                ExplainErrorsMiddleware(get_response=None), fixture, mapped, checkout,
                 build_exception(fixture, mapped, checkout), rag_enabled, run_index=0,
             )
         [call] = self.client.chat.completions.create.call_args_list
@@ -337,6 +342,7 @@ class PromptTest(ClientTestCase):
         self.assertIsNone(record["generation_error"])
         self.assertGreaterEqual(record["latency_seconds"], 0)
         self.assertNotIn("retrieval", record)
+        self.assertNotIn("context", record)
         self.assert_nothing_ran(before)
 
     @requires_sqlite_vec
@@ -356,6 +362,71 @@ class PromptTest(ClientTestCase):
         self.assertIn("def title(order):\n    return order.title.strip()", query)
         self.assertNotIn("hunter2", query)
         self.assert_nothing_ran(before)
+
+    def rendered(self, context):
+        """The prompt's source section, had it been made of `context`."""
+        checkout = self.fetch()
+        return "\n\n".join(
+            f"--- {checkout / chunk['path']}:{chunk['start_line']}-{chunk['end_line']} ---\n"
+            f"{chunk['text']}"
+            for chunk in context
+        )
+
+    @requires_sqlite_vec
+    def test_the_context_is_what_the_prompt_carried(self):
+        prompt, record = self.call(rag_enabled=True)
+        source = prompt.partition("\n\nRelevant project source:\n\n")[2]
+        self.assertEqual(self.rendered(record["context"]), source)
+        returned = [c for c in record["retrieval"]["candidates"] if c["returned"]]
+        self.assertEqual(
+            [
+                (str(self.fetch() / chunk["path"]), chunk["start_line"], chunk["end_line"])
+                for chunk in record["context"]
+            ],
+            [(c["file_path"], c["start_line"], c["end_line"]) for c in returned],
+        )
+        self.assertIn(
+            {"path": "src/shop/views.py", "start_line": 1, "end_line": 3, "text": VIEWS.rstrip()},
+            record["context"],
+        )
+
+    @requires_sqlite_vec
+    def test_the_context_when_the_prompt_is_cut(self):
+        _, whole = self.call(rag_enabled=True)
+        first, second, third = whole["context"]
+        heading = "Relevant project source:\n\n"
+        before_second = len(heading + self.rendered([first, {**second, "text": ""}]))
+        note = "\n...(truncated)..."
+        for budget, context in (
+            # In the second chunk, and at each of its ends.
+            (before_second + 5, [first, {**second, "text": second["text"][:5] + note}]),
+            (before_second + 1, [first, {**second, "text": second["text"][:1] + note}]),
+            (before_second, [first]),
+            (before_second + len(second["text"]), [first, second]),
+            # In the third one's header.
+            (before_second + len(second["text"]) + 6, [first, second]),
+            (3, []),
+            (0, []),
+        ):
+            with self.subTest(budget):
+                self.client.chat.completions.create.reset_mock()
+                prompt, record = self.call(
+                    rag_enabled=True,
+                    EXPLAIN_ERRORS_RAG_MAX_PROMPT_CHARS=len(whole["traceback"]) + budget,
+                )
+                self.assertEqual(record["context"], context)
+                self.assertIn(self.rendered(context), prompt)
+                self.assertNotIn(third["text"], prompt)
+
+    def test_the_context_when_nothing_was_retrieved(self):
+        for retrieved in ({"side_effect": RuntimeError("no luck")}, {"return_value": []}):
+            with self.subTest(retrieved), patch(
+                "explain_errors.middleware.retrieve_chunks", **retrieved
+            ), patch.object(self, "get_index", return_value=[SimpleNamespace(path="unused")]):
+                self.client.chat.completions.create.reset_mock()
+                prompt, record = self.call(rag_enabled=True)
+                self.assertEqual(record["context"], [])
+                self.assertTrue(prompt.endswith(record["traceback"]))
 
     def test_a_failed_generation(self):
         self.client.chat.completions.create.side_effect = RuntimeError("no luck")
@@ -580,6 +651,11 @@ class RunTest(RunTestCase):
             self.assertEqual(call["explanation"], "Mocked explanation.")
             self.assertEqual(call["traceback"], TRACEBACK)
             self.assertEqual(bool(call.get("retrieval")), call["rag_enabled"])
+            self.assertEqual("context" in call, call["rag_enabled"])
+        self.assertIn(
+            {"path": "src/shop/views.py", "start_line": 1, "end_line": 3, "text": VIEWS.rstrip()},
+            data["calls"][-1]["context"],
+        )
 
         self.assertLessEqual(set(data), {
             "fixture_set", "timestamp", "git_sha", "generator_model", "embedding_model", "runs",
@@ -632,6 +708,16 @@ class RunTest(RunTestCase):
         source = data["judge_sources"]["acme_no_orders"]
         views = self.checkouts_dir / f"shop-{self.sha}" / "src/shop/views.py"
         self.assertEqual(source["spans"], [[str(views), 1, 3]])
+        self.assertEqual(source["sha256"], hashlib.sha256(source["text"].encode()).hexdigest())
+        self.assertNotIn("models.py", source["text"])
+        # What the prompt carried, but for the function that the judge has anyway.
+        context = [call for call in data["calls"] if call["rag_enabled"]][0]["context"]
+        added = sorted(
+            [chunk["path"], chunk["start_line"], chunk["end_line"]]
+            for chunk in context if chunk["path"] != "src/shop/views.py"
+        )
+        self.assertEqual(len(added), 2)
+        self.assertEqual([j["source_added"] for j in data["judgments"][:2]], [added] * 2)
 
         for line in (
             "1 of 2 frames mapped to the source; recorded lines: 1 match it, 0 drifted",
@@ -655,6 +741,7 @@ class RunTest(RunTestCase):
         )
         for prompt in prompts:
             self.assertIn("order = find_latest_order(request)", prompt)
+            self.assertIn("### src/shop/orders.py:", prompt)
             for line in added:
                 self.assertNotIn(line, prompt)
 
@@ -912,6 +999,58 @@ class RejudgeTest(RejudgeTestCase):
             [j["overlap"] for j in data["judgments"]], [j["overlap"] for j in here["judgments"]]
         )
         self.assertIn("overlap", [j["overlap"] for j in data["judgments"]])
+
+    FIXED_SOURCE_LINE = "judging on the fixed source alone."
+
+    def test_the_source_is_that_of_the_run(self):
+        saved = self.save_run("--seed", "7")
+        prompts = self.judge_prompts()
+        self.assertTrue(all(judgment["source_added"] for judgment in saved["judgments"]))
+        # The context is all it takes, not the record of what was retrieved.
+        for call in saved["calls"]:
+            if call["rag_enabled"]:
+                call["retrieval"] = None
+        self.save(saved)
+
+        data, output = self.rejudge("--rejudge-all")
+
+        self.assertEqual(self.judge_prompts(), prompts)
+        self.assertEqual(
+            [j["source_added"] for j in data["judgments"]],
+            [j["source_added"] for j in saved["judgments"]],
+        )
+        self.assertNotIn(self.FIXED_SOURCE_LINE, output)
+
+    def test_a_file_from_before_the_context_was_recorded(self):
+        saved = self.save_run("--seed", "7")
+        for judgment in saved["judgments"]:
+            del judgment["source_added"]
+        expected = [
+            build_judge_prompt(
+                TRACEBACK,
+                judge_fixture(self.fixture(expected_fix_locations=locations)),
+                saved["judge_sources"][name]["text"],
+                "Mocked explanation.", "Mocked explanation.",
+            )
+            for name, locations in (
+                ("acme_no_orders", FIXTURE["expected_fix_locations"]),
+                ("acme_other_file", ["src/shop/models.py:Order"]),
+            )
+            for _ in range(2)
+        ]
+        rag_on = [call for call in saved["calls"] if call["rag_enabled"]]
+        # Without it in one call, the others' is not used either.
+        for calls in (rag_on[:1], rag_on[1:]):
+            for call in calls:
+                del call["context"]
+            self.save(saved)
+            with self.subTest(without=len(calls)):
+                data, output = self.rejudge("--rejudge-all")
+                self.assertEqual(self.judge_prompts(), expected)
+                self.assertEqual([j["source_added"] for j in data["judgments"]], [[]] * 4)
+                self.assertEqual(output.count(self.FIXED_SOURCE_LINE), 1)
+            for path in self.results():
+                path.unlink()
 
     def test_nothing_to_judge(self):
         self.save_run()
