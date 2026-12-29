@@ -469,7 +469,8 @@ never changed, and if there is no pair to judge no file is written. What the
 generator produced is carried over (`calls`, `fixtures`, `git_sha`,
 `generator_model`, `embedding_model` and `runs`), and so are `judge_sources` and
 `seed` if the file has them. The tallies are counted again over all judgments.
-`timing` is that of the judging alone, with 0 for `generator_seconds`. New fields:
+`timing` is that of the judging, except `generator_seconds`, which is carried over
+from the file, or is 0 if the file has none. New fields:
 
 - Each new judgment has `rejudged: true`.
 - `rejudged_from`: the `file` it started from and that file's `timestamp`; the
@@ -946,6 +947,22 @@ Over the 42 RAG-on calls, how often a file named in the fixture's
 As an observation: the file with the fix was often found by the search and then
 not returned to the model. These are file-level counts, and they do not show why.
 
+To see where each expected fix location landed in a saved results file, run:
+
+```bash
+python evals/real_world/fix_locations.py PATH
+```
+
+It reports, for every RAG-on call and expected fix location, one of the states
+below, as totals at chunk level and at file level, and by fixture and location at
+chunk level. It calls no API and costs nothing, and on first use it fetches the
+fixtures' source. "Retrieved" means a matching chunk was returned to the model.
+"Dropped by dedup" means none was returned, but one made the `top_k` cut and was
+then dropped by the one-chunk-per-file dedup. "Ranking miss" means a matching
+chunk was among the recorded candidates, and all of them ranked below the cut.
+"Recall miss" means no recorded candidate matched. A call whose retrieval was not
+recorded, or whose paths cannot be matched to the source, counts as "no record".
+
 ### Limits
 
 - The judge is not calibrated.
@@ -998,5 +1015,7 @@ proof.
   patched copy of the fixture app. See METHODOLOGY.md.
 - `real_world/`: see "Auditing real-world fixtures" and "Replaying real-world
   fixtures" above. Its `checkouts/`, which also holds the indexes, is git-ignored.
+- `real_world/fix_locations.py`: where each expected fix location landed in
+  retrieval; see "Real-world set (provisional)".
 - `METHODOLOGY.md`: methodology history and fixed harness bugs.
 - `results/`: git-ignored. One JSON file per run.

@@ -1,0 +1,100 @@
+# Task: retrieval-arms-eval
+
+The scope, the arms, the new fixtures, what to record and the decision rules are
+in the retrieval-arms-eval entry in `docs/roadmap.md`. This file adds what that
+entry does not say.
+
+## PR sequence
+
+1. The fix-location report, `evals/real_world/fix_locations.py`.
+2. The arm switch plus arm (c), ast + RAG, as sub-arms (c1) and (c2),
+   harness-side, with the judge shown each arm's retrieved context.
+3. Later PRs: arm (f), then (b), then (d) and (e), and the new synthetic
+   fixtures.
+
+## Landing states
+
+A location is an entry of a fixture's `expected_fix_locations`. A candidate is a
+chunk that the retrieval of a RAG-on call recorded. It matches a location at
+chunk level when it is the same file and its line range overlaps the location's
+span, and at file level when it is the same file. A location given as a bare
+path spans the whole file.
+
+The states are checked in this order, using the recorded `returned` and
+`survived_cut` flags and not a recomputed cut:
+
+1. **retrieved**: a matching candidate has `returned` true.
+2. **dropped by dedup**: none was returned, but a matching candidate has
+   `survived_cut` true, and the one-chunk-per-file dedup dropped it.
+3. **ranking miss**: a matching candidate exists, and all of them ranked below
+   the cut.
+4. **recall miss**: no matching candidate is among those recorded.
+5. **no record**: the call's `retrieval` is null, or its paths cannot be
+   relocated.
+
+A call's own state is the best state among its locations, in the order above.
+
+## Decisions
+
+Dated 2026-12-28. Both are topunix's decisions.
+
+- Arm (c) goes before arm (f). At chunk level, ranking misses (15, or 18 with
+  those dropped by dedup) do not outnumber recall misses (21).
+- Arm (c) is built as two sub-arms, harness-side: (c1) pins the innermost
+  project frame only, (c2) pins every project frame. The breakdown has the fix
+  in the innermost project frame in 4 of the 13 missed fixtures and in another
+  project frame in 5. This also gathers the evidence for owner decision (a) of
+  pinned-frame-retrieval in `docs/roadmap.md`; it does not make that decision.
+
+## Known evidence
+
+From `evals/README.md`, at file level: the fix's file was among the recorded
+candidates in 24 of 42 RAG-on calls, and among the returned chunks in 9.
+
+## Fix-location breakdown
+
+From `real-world-20261227T144718Z.json` (Real-world evals run 52121935166,
+harness at 97331d4, runs 3, seed 42), produced by `fix_locations.py` at 597f613.
+`top_k` was 4, with 20 candidates recorded per call. Retrieval was the same in
+all 3 runs of every fixture. The file-level counts reproduce the 24 and 9 in
+`evals/README.md`.
+
+Totals, RAG-on calls:
+
+| State | Chunk level | File level |
+|---|---|---|
+| retrieved | 3 | 9 |
+| dropped by dedup | 3 | 0 |
+| ranking miss | 15 | 15 |
+| recall miss | 21 | 18 |
+| no record | 0 | 0 |
+
+By location, chunk level, 3 calls each. "Frame" says whether the location
+contains the traceback's innermost project frame, another project frame, or
+none; it was worked out by hand with the harness's frame mapping and is not
+part of the report.
+
+| Fixture | Location | State | Best rank | Frame |
+|---|---|---|---|---|
+| authentik-13464 | reddit.py:get_access_token | ranking miss | 6 | other |
+| inventree-8796 | fields.py:contribute_to_class | recall miss | | none |
+| linkding-1348 | assets.py:_generate_asset_filename | ranking miss | 5 | none |
+| linkding-568 | feeds.py:sanitize | dropped by dedup | 2 | innermost |
+| nautobot-8025 | relationships.py:get_relationships_with_related_objects | ranking miss | 5 | innermost |
+| nautobot-8885 | utils.py:run_kubernetes_job_and_return_job_result | ranking miss | 6 | innermost |
+| nautobot-8885 | jobs_console_log.py:JobConsoleLogExecutor | recall miss | | none |
+| netbox-21045 | signals.py:sync_cached_scope_fields | recall miss | | other |
+| netbox-21358 | tables.py:TokenTable | retrieved | 1 | none |
+| netbox-21893 | panels.py:ObjectsTablePanel | recall miss | | none |
+| saleor-9978 | actions.py:automatically_fulfill_digital_lines | recall miss | | innermost |
+| wagtail-10819 | user_objects_in_workflow_moderation.html | recall miss | | none |
+| wagtail-10819 | workflow_objects_to_moderate.html | recall miss | | none |
+| wagtail-9160 | images.py:BaseListingView.get_context_data | recall miss | | other |
+| wagtail-9561 | fields.py:to_python | ranking miss | 8 | other |
+| zulip-26055 | view.py:get_pull_request_review_body | recall miss | | other |
+
+- Of the 13 fixtures whose fix chunk was not returned, the fix is in the
+  innermost project frame in 4, in another project frame in 5, and in no frame
+  in 4.
+- All ranking misses were at rank 5 to 8.
+- These results are provisional, as the roadmap entry requires.

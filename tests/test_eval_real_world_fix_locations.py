@@ -1,0 +1,284 @@
+"""Tests for the report of where the expected fix locations landed in retrieval
+(evals/real_world/fix_locations.py).
+
+No network and no model: the checkout and the results file are made up.
+"""
+import contextlib
+import io
+import json
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from evals.real_world import fix_locations
+from evals.real_world.judging import fix_location_spans
+from tests.test_eval_real_world import FIX_DIFF, FIXTURE, TRACEBACK, VIEWS
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+
+MODELS = """\
+LIMIT = 3
+
+
+class Order:
+    status = "open"
+
+    def total(self):
+        return sum(self.lines)
+
+    def title(self):
+        return self.name
+"""
+
+TEMPLATE = "<p>\n{{ order.title }}\n</p>\n"
+
+VIEW = "src/shop/views.py:latest_order"
+METHOD = "src/shop/models.py:Order.total"
+PAGE = "src/shop/order.html"
+
+
+def candidate(path, start, end, rank=1, survived_cut=True, returned=True):
+    return {
+        "file_path": path, "start_line": start, "end_line": end, "rank": rank,
+        "survived_cut": survived_cut, "returned": returned,
+    }
+
+
+def call(*candidates, fixture="acme_no_orders", rag_enabled=True, top_k=3):
+    record = {"fixture": fixture, "rag_enabled": rag_enabled, "run_index": 0}
+    if rag_enabled:
+        record["retrieval"] = {"top_k": top_k, "candidates": list(candidates)}
+    return record
+
+
+class CountingTestCase(unittest.TestCase):
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+        self.checkout = self.tmp / f"shop-{FIXTURE['pre_fix_sha']}"
+        for name, text in (
+            ("views.py", VIEWS), ("models.py", MODELS), ("order.html", TEMPLATE)
+        ):
+            path = self.checkout / "src/shop" / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8")
+
+    def path(self, name):
+        return str(self.checkout / "src/shop" / name)
+
+    def spans_of(self, location):
+        return [
+            (str(self.checkout / path), start, end)
+            for path, start, end in fix_location_spans(location, self.checkout)
+        ]
+
+    def spans(self, *locations):
+        return {"acme_no_orders": {location: self.spans_of(location) for location in locations}}
+
+
+class LandingStateTest(CountingTestCase):
+
+    def test_each_state_at_chunk_level(self):
+        spans = self.spans_of(VIEW)
+        views = self.path("views.py")
+        for expected, record in (
+            ("retrieved", call(candidate(views, 1, 3))),
+            ("dropped by dedup", call(candidate(views, 1, 3, rank=2, returned=False))),
+            ("ranking miss",
+             call(candidate(views, 1, 3, rank=9, survived_cut=False, returned=False))),
+            ("recall miss", call(candidate(self.path("models.py"), 1, 3))),
+            ("recall miss", call()),
+            ("no record", {**call(), "retrieval": None}),
+        ):
+            with self.subTest(expected):
+                self.assertEqual(fix_locations.landing_state(record, spans), expected)
+
+    def test_the_best_of_the_matching_candidates_counts(self):
+        views = self.path("views.py")
+        record = call(
+            candidate(views, 1, 1, rank=1, returned=False),
+            candidate(views, 2, 3, rank=8, survived_cut=False, returned=False),
+        )
+        self.assertEqual(
+            fix_locations.landing_state(record, self.spans_of(VIEW)), "dropped by dedup"
+        )
+
+    def test_one_shared_line_is_enough(self):
+        views = self.path("views.py")
+        for start, end, expected in ((3, 9, "retrieved"), (4, 9, "recall miss")):
+            with self.subTest(start=start):
+                record = call(candidate(views, start, end))
+                self.assertEqual(
+                    fix_locations.landing_state(record, self.spans_of(VIEW)), expected
+                )
+
+    def test_file_level_differs_from_chunk_level(self):
+        spans = self.spans(METHOD)
+        # The constant at the top of the file, and not the method.
+        calls = [call(candidate(self.path("models.py"), 1, 1))]
+        self.assertEqual(fix_locations.tally_calls(calls, spans), {"recall miss": 1})
+        self.assertEqual(
+            fix_locations.tally_calls(calls, fix_locations.whole_files(spans)), {"retrieved": 1}
+        )
+
+    def test_a_method_in_the_chunk_of_its_class(self):
+        self.assertEqual(self.spans_of(METHOD), [(self.path("models.py"), 7, 8)])
+        record = call(candidate(self.path("models.py"), 4, 11))
+        self.assertEqual(
+            fix_locations.landing_state(record, self.spans_of(METHOD)), "retrieved"
+        )
+
+    def test_a_bare_path_is_the_whole_file(self):
+        self.assertEqual(self.spans_of(PAGE), [(self.path("order.html"), 1, 3)])
+        record = call(candidate(self.path("order.html"), 3, 3))
+        self.assertEqual(fix_locations.landing_state(record, self.spans_of(PAGE)), "retrieved")
+
+
+class TallyTest(CountingTestCase):
+
+    def calls(self):
+        views, models = self.path("views.py"), self.path("models.py")
+        return [
+            # The view is returned, the method only ranked.
+            call(
+                candidate(views, 1, 3, rank=2),
+                candidate(models, 4, 11, rank=7, survived_cut=False, returned=False),
+            ),
+            call(candidate(models, 4, 11, rank=5, survived_cut=False, returned=False)),
+        ]
+
+    def test_a_call_takes_the_better_state_of_two_locations(self):
+        spans = self.spans(METHOD, VIEW)
+        self.assertEqual(
+            fix_locations.tally_calls(self.calls(), spans), {"retrieved": 1, "ranking miss": 1}
+        )
+        self.assertEqual(
+            fix_locations.tally_pairs(self.calls(), spans),
+            {"retrieved": 1, "ranking miss": 2, "recall miss": 1},
+        )
+
+    def test_by_location(self):
+        self.assertEqual(
+            fix_locations.tally_locations(self.calls(), self.spans(METHOD, VIEW)),
+            {
+                ("acme_no_orders", METHOD):
+                    {"calls": 2, "states": {"ranking miss": 2}, "best_rank": 5},
+                ("acme_no_orders", VIEW):
+                    {"calls": 2, "states": {"retrieved": 1, "recall miss": 1}, "best_rank": 2},
+            },
+        )
+
+    def test_rag_off_calls_are_ignored(self):
+        spans = self.spans(VIEW)
+        calls = [call(rag_enabled=False), call(candidate(self.path("views.py"), 1, 3))]
+        self.assertEqual(fix_locations.tally_calls(calls, spans), {"retrieved": 1})
+        self.assertEqual(fix_locations.tally_pairs(calls, spans), {"retrieved": 1})
+        [row] = fix_locations.tally_locations(calls, spans).values()
+        self.assertEqual(row["calls"], 1)
+        self.assertEqual(fix_locations.recorded_sizes(calls), ([3], [1]))
+
+
+class CommandTest(CountingTestCase):
+
+    def setUp(self):
+        super().setUp()
+        self.fixtures_dir = self.tmp / "fixtures"
+        directory = self.fixtures_dir / FIXTURE["name"]
+        directory.mkdir(parents=True)
+        values = {**FIXTURE, "expected_fix_locations": [VIEW, METHOD]}
+        (directory / "fixture.json").write_text(json.dumps(values), encoding="utf-8")
+        (directory / "traceback.txt").write_text(TRACEBACK, encoding="utf-8")
+        (directory / "fix.diff").write_text(FIX_DIFF, encoding="utf-8")
+        self.results_path = self.tmp / "real-world.json"
+        self.save()
+
+    def save(self, **changes):
+        # Recorded on another machine.
+        root = f"/elsewhere/{self.checkout.name}/src/shop"
+        results = {
+            "fixture_set": "real_world",
+            "fixtures": {FIXTURE["name"]: {"commit": FIXTURE["pre_fix_sha"]}},
+            "calls": [
+                call(rag_enabled=False),
+                call(
+                    candidate(f"{root}/views.py", 1, 3, rank=4, survived_cut=False,
+                              returned=False),
+                    candidate(f"{root}/models.py", 1, 1, rank=1),
+                ),
+                call(candidate("/no/such/checkout/views.py", 1, 3)),
+            ],
+            **changes,
+        }
+        self.results_path.write_text(json.dumps(results), encoding="utf-8")
+
+    def run_main(self):
+        output = io.StringIO()
+        with patch.object(fix_locations, "fetch_source", return_value=self.checkout) as fetch, \
+                contextlib.redirect_stdout(output):
+            fix_locations.main(
+                [str(self.results_path)], fixtures_dir=self.fixtures_dir,
+                checkouts_dir=self.tmp / "checkouts",
+            )
+        fetch.assert_called_once_with(
+            FIXTURE["repo_url"], FIXTURE["pre_fix_sha"], self.tmp / "checkouts"
+        )
+        return output.getvalue().splitlines()
+
+    def test_the_report(self):
+        lines = self.run_main()
+        self.assertEqual(
+            lines[0],
+            "top_k: 3. Candidates recorded per call: 2. "
+            '"recall miss" means "not among those recorded candidates".',
+        )
+        for line in (
+            "| retrieved | 0 | 0 | 1 | 1 |",
+            "| dropped by dedup | 0 | 0 | 0 | 0 |",
+            "| ranking miss | 1 | 1 | 0 | 1 |",
+            "| recall miss | 0 | 1 | 0 | 0 |",
+            "| no record | 1 | 2 | 1 | 2 |",
+            f"| acme_no_orders | {VIEW} | fix_in_traceback | 2 | 0 | 0 | 1 | 0 | 1 | 4 |",
+            f"| acme_no_orders | {METHOD} | fix_in_traceback | 2 | 0 | 0 | 0 | 1 | 1 |  |",
+        ):
+            self.assertIn(line, lines)
+
+    def assert_exits(self, message):
+        with self.assertRaises(SystemExit) as raised:
+            self.run_main()
+        # A message and not a number: Python prints it and exits with status 1.
+        self.assertIn(message, raised.exception.code)
+        self.assertNotIn("\n", raised.exception.code)
+
+    def test_a_fixture_that_is_no_longer_stored(self):
+        self.save(fixtures={"gone": {"commit": FIXTURE["pre_fix_sha"]}})
+        self.assert_exits("gone: there is no such fixture any more")
+
+    def test_a_fix_location_that_is_not_in_the_source(self):
+        missing = ["src/shop/views.py:gone", "src/shop/models.py:Order.gone"]
+        values = {**FIXTURE, "expected_fix_locations": missing}
+        path = self.fixtures_dir / FIXTURE["name"] / "fixture.json"
+        path.write_text(json.dumps(values), encoding="utf-8")
+        self.assert_exits(f"{FIXTURE['name']}: not in its source: {', '.join(missing)}")
+
+    def test_a_file_that_is_not_of_the_real_world_set(self):
+        self.save(fixture_set="synthetic")
+        result = subprocess.run(
+            [sys.executable, "evals/real_world/fix_locations.py", str(self.results_path)],
+            cwd=REPO_ROOT, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            universal_newlines=True,
+        )
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertEqual(
+            result.stderr,
+            f"{self.results_path} is not a results file of the real-world fixtures\n",
+        )
+        self.assertEqual(result.stdout, "")
+
+
+if __name__ == "__main__":
+    unittest.main()

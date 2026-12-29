@@ -807,7 +807,9 @@ class RejudgeTest(RejudgeTestCase):
             {key for key in data if key not in saved or data[key] != saved[key]},
             {"timestamp", "timing", "tallies", "judgments", "rejudged_from"},
         )
-        self.assertEqual(data["timing"]["generator_seconds"], 0)
+        self.assertEqual(
+            data["timing"]["generator_seconds"], saved["timing"]["generator_seconds"]
+        )
         self.assertEqual(data["rejudged_from"], {
             "file": "saved.json", "timestamp": saved["timestamp"], "git_sha": _git_sha(),
             "mode": "failures", "rejudged": 2,
@@ -822,6 +824,21 @@ class RejudgeTest(RejudgeTestCase):
         self.assertEqual(data["tallies"]["generation"], saved["tallies"]["generation"])
         self.assertIn(f"Judged 2 of the 4 pairs in {self.saved_path}", output)
         self.assertNotIn("JUDGE FAILURES", output)
+
+    def test_the_generator_seconds_are_carried_over(self):
+        saved = self.save_run()
+        # Not a time that judging again could give.
+        saved["timing"]["generator_seconds"] = 1234.5
+        self.save(saved)
+        data, output = self.rejudge("--rejudge-all")
+        self.assertEqual(data["timing"]["generator_seconds"], 1234.5)
+        self.assertIn("generator: 1234.5s", output)
+
+    def test_no_generator_seconds_to_carry_over(self):
+        saved = self.save_run("--no-judge", EVAL_JUDGE_API_KEY=None, EVAL_JUDGE_MODEL=None)
+        self.assertNotIn("timing", saved)
+        data, _ = self.rejudge()
+        self.assertEqual(data["timing"]["generator_seconds"], 0.0)
 
     def test_a_pair_that_fails_again(self):
         self.save_run(EVAL_E2E_JUDGE_FAILURES="0,2")
