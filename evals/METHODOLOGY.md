@@ -436,15 +436,17 @@ traceback in the issue is what a user of this package would have had. The cost
 is that no oracle can run a suggested fix against these fixtures.
 
 **How a replay works.** `real_world/run.py` fetches the source, stops if the
-audit fails, builds the index or reuses it, and then explains each traceback
-without and with RAG. The package is written for a live exception, and a
-recorded traceback is text, so part of this is real and part is reconstructed:
+audit fails, builds the index or reuses it, and then explains each traceback in
+each arm, by default without and with RAG (see "The arms" below). The package is
+written for a live exception, and a recorded traceback is text, so part of this
+is real and part is reconstructed:
 
 - **Real:** the package's prompt, retrieval, sanitizing, truncation, index build
   and generation code (`_build_prompt`, `retrieve_chunks`, `build_index`,
   `_generate_explanation`), all unmodified and with the package's default
   settings. The traceback in the prompt is the stored text, not a rendering of
-  the reconstructed frames.
+  the reconstructed frames. Arms `c1` and `c2` change one thing, what the
+  middleware gets back from `retrieve_chunks()`.
 - **Reconstructed:** the exception (`real_world/replay.py`). It has the
   fixture's class name and message, and a traceback with the recorded files,
   line numbers and function names. It is not an instance of the real class.
@@ -482,15 +484,67 @@ If no frame is in the project, or the traceback has no line of code for the
 innermost one, there is nothing to compare. The audit then prints an `UNCHECKED`
 line, which fails nothing: judge for yourself whether the commit is right.
 
-**The index.** One per fixture, built by the package's `build_index()` from the
-`.py`, `.html` and `.txt` files under `source_paths`. Left out are the files in
-`index_exclude` and, at any depth, directories with these names: `test`,
-`tests`, `locale`, and those the package leaves out by default (`migrations`,
-`static`, `media`, `venv`, `.venv`, `env`, `node_modules`, `.git`). Tests are out because
-they are the likeliest place for a fix to be spelled out. Set
-`index_exclude_dirs` to replace the list, for example `[]` for a project whose
-bug is in a migration. A file such as `tests.py` is not a directory: use
-`index_exclude`.
+**The arms.** An arm is one way to put the project's source in the prompt. `--arms`
+lists those to run, and the default is `off,a`:
+
+| Arm | The prompt has, besides the traceback |
+|---|---|
+| `off` | Nothing: no RAG. |
+| `a` | What the package retrieves: RAG as shipped. |
+| `c1` | The pinned source of the innermost project frame, then what the package retrieves. |
+| `c2` | The pinned source of every project frame, then what the package retrieves. |
+
+*The first arm listed is the baseline.* Every other arm is judged against it, and
+not against the others (see "Judging a replay" below).
+
+*How a pin is chosen* (`real_world/pins.py`). The project frames are those that
+are mapped to a file in the checkout, by "Mapping the frames" above. The pin of a
+frame is one span of its file:
+
+- the smallest function, method or class around the frame's line, with its
+  decorators. For a line in the body of a class but in none of its methods, that is
+  the whole class;
+- if there is none, or the file is not Python or does not parse, the ten lines
+  (`FRAME_CONTEXT_LINES`) on each side of the line, as far as the file has them;
+- nothing, if the traceback has no line number for the frame or one that is past
+  the end of the file.
+
+`c1` pins the innermost project frame. If that one has no usable line, `c1` pins
+nothing, and does not take the next frame in its place. `c2` pins every project
+frame, the innermost first and then outward, and each distinct span once: two
+frames in one method give one pin, but a method and its class give two. The text is
+read from the checkout and redacted.
+
+*How the prompt differs from arm a's.* The package builds it, with the same query,
+index, `top_k`, prompt budget and chunk format. The harness only changes the list of
+chunks that the middleware formats: the pins come first, then the retrieved
+chunks in their order, without those that share a file and a line with a pin.
+Three things follow:
+
+- A pin has no label that tells it from a retrieved chunk.
+- A dropped chunk is not replaced, so there can be fewer retrieved chunks than in
+  arm `a`. A dropped chunk can also be larger than the pin: if retrieval returned a
+  whole class and one of its methods is pinned, the rest of the class is lost.
+- Pins use up the same budget. A long one, or many, can cut the retrieved chunks
+  short, or later pins.
+
+If retrieval fails, arm `a` has the traceback alone, as in real use. `c1` and `c2`
+keep their pins, and the call's `retrieval` is `null` all the same.
+
+*No pin with a line of the fix.* The audit reads the source that is indexed, but a
+frame can be in a file that is not, such as a migration. So before anything is paid
+for, the run looks for the fix's lines in the pins of its arms, by the audit's
+rules, and stops with `LEAK in a pin` if it finds one.
+
+**The index.** One per fixture, shared by all arms and built by the package's
+`build_index()` from the `.py`, `.html` and `.txt` files under `source_paths`.
+Left out are the files in `index_exclude` and, at any depth, directories with
+these names: `test`, `tests`, `locale`, and those the package leaves out by
+default (`migrations`, `static`, `media`, `venv`, `.venv`, `env`,
+`node_modules`, `.git`). Tests are out because they are the likeliest place for
+a fix to be spelled out. Set `index_exclude_dirs` to replace the list, for
+example `[]` for a project whose bug is in a migration. A file such as
+`tests.py` is not a directory: use `index_exclude`.
 
 An index is kept in `real_world/checkouts/.indexes/` and reused until something
 that goes into it changes: the repository, commit, paths, exclusions, embedding
@@ -513,6 +567,7 @@ a fixture that reaches it probably lists more in `source_paths` than its project
   site that uses the project, that site's own code is not there.
 - If retrieval fails, the package falls back to the traceback alone. Such a
   RAG-on call has `null` for `retrieval`, and the run prints how many there were.
+  In arms `c1` and `c2` it still has its pins.
 - The judge sees no source of a site that uses the project either, and no oracle
   checks its `fix_would_work`.
 - "[Previous line repeated N more times]" is kept in the text, but the
@@ -520,11 +575,28 @@ a fixture that reaches it probably lists more in `source_paths` than its project
 - The package splits long chunks and bounds its requests, so the embeddings API's
   size limits are not a concern for the harness.
 
-**Judging a replay.** The judge compares the RAG-off and the RAG-on explanation
-of each pair of calls, with the prompt, the parsing and the draw of positions of
-the synthetic harness (`evals/judge.py`, and `judge_all` in `evals/run.py`). A
-pair in which either call has no explanation is skipped and counted, as there.
-`real_world/judging.py` puts together what is particular to these fixtures.
+**Judging a replay.** Each arm but the baseline is one comparison: `off,a` gives
+`a` against `off`, and `a,c1,c2` gives `c1` against `a` and `c2` against `a`.
+For each fixture and run index, the judge compares the explanation of that arm,
+the candidate, with the baseline's. The prompt, the parsing and the draw of
+positions are those of the synthetic harness (`evals/judge.py`, and `judge_all`
+in `evals/run.py`). A pair in which either call has no explanation is skipped
+and counted, as there. `real_world/judging.py` puts together what is particular
+to these fixtures.
+
+*What `rag_on` and `rag_off` mean.* The judging code is shared with the
+synthetic set and calls the two sides `rag_on` and `rag_off`, in the results
+file too. In a comparison, `rag_on` is the candidate and `rag_off` is the
+baseline, whether or not they had RAG. In `c1` against `a`, `rag_off` is arm
+`a`, which did have it. The `candidate` and `baseline` of each judgment say
+which arms they were. The printed summary has the names of the arms, except for
+`off,a`.
+
+*The order of the draws.* Which side is explanation A is drawn for each pair, from
+one generator that starts from the seed: by comparison in the order of `--arms`,
+then by fixture, then by run index. All draws of one comparison come before those of
+the next, so `off,a` draws what it drew before there were arms, and adding an arm
+at the end of the list does not change the positions in the comparisons before it.
 
 *What the judge sees*, the same for both explanations:
 
@@ -538,7 +610,7 @@ pair in which either call has no explanation is skipped and counted, as there.
     in no function, for example at the top level of a module, the ten lines on
     each side of it;
   - the retrieved context: the chunks whose text was in the prompt of either
-    call.
+    call, pins included.
 
 The first two are the fixed segments, the same in every comparison of a fixture.
 The context can differ from one comparison to the next.
@@ -567,10 +639,11 @@ prompt it was in:
   budget cut it, it ends with the same marker as a fixed segment that is cut, and
   not with the package's own note, which no fixed segment has.
 
-There is no leak check for the added chunks. They are indexed text, and the audit
-already fails a fixture whose indexed source has a line of the fix (see "The
-audit" below). The check described next is for the fixed segments, which can be
-from a file that is not indexed.
+There is no leak check for the added chunks at this point. A retrieved one is
+indexed text, and the audit already fails a fixture whose indexed source has a
+line of the fix (see "The audit" below). A pin was checked before the run (see
+"The arms" above). The check described next is for the fixed segments, which can
+be from a file that is not indexed.
 
 *What the judge does not see:*
 
@@ -595,13 +668,17 @@ from a file that is not indexed.
 These are not groups A and B of the synthetic set, which are about whether the
 traceback gives away the cause. Do not compare one with the other.
 
-*The overlap split.* Each comparison is tagged by whether a chunk that RAG-on
-returned has a line in common with a span of the fixed segments, by the rules in
-"Results split by overlap" in README.md. The added chunks do not count: with them,
-every comparison with retrieval would overlap. So the tag still says whether RAG
-found source around the fix or the failing function. It no longer says whether
-the judge could check what RAG-on took from its chunks, since it is shown those
-either way. A comparison without a retrieval record, for example
+*The overlap split.* Each comparison is tagged by whether a chunk that the
+candidate's retrieval returned has a line in common with a span of the fixed
+segments, by the rules in "Results split by overlap" in README.md. The added
+chunks do not count: with them, every comparison with retrieval would overlap.
+So the tag still says whether RAG found source around the fix or the failing
+function. It no longer says whether the judge could check what RAG-on took from
+its chunks, since it is shown those either way. Pins do not count either: the
+tag is worked out from the call's `retrieval` record alone, which is that of the
+package. So it can say `no_overlap` for a `c1` call that had the failing
+function pinned, and it counts a returned chunk that was dropped because it
+overlapped with a pin. A comparison without a retrieval record, for example
 because retrieval failed, is `unknown` and is counted apart.
 
 *Provisional, and reported apart.* The judge is not calibrated yet, so no

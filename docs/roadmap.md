@@ -37,7 +37,8 @@ relative to the previous baseline.
    any of them. Arms:
    - (a) RAG as shipped, the baseline.
    - (b) ast only: pinned frame, no index.
-   - (c) ast + RAG.
+   - (c) ast + RAG, as two sub-arms: (c1) pins the innermost project frame, (c2) pins every
+     project frame.
    - (d) ast + Jedi + RAG.
    - Optionally (e) ast + Jedi, no index.
    - (f) FTS5 keyword search plus sqlite-vec vector search over the same index, merged with
