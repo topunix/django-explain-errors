@@ -4,9 +4,13 @@ on:
   workflow_dispatch:
     inputs:
       runs:
-        description: "Explain every traceback N times, without and with RAG (harness --runs)"
+        description: "Explain every traceback N times in each arm (harness --runs)"
         type: number
         default: 3
+      arms:
+        description: "Comma-separated arms, the baseline first, such as a,c1,c2 (harness --arms). Empty uses the harness default, off,a: without and with RAG."
+        type: string
+        default: ""
       fixture:
         description: "Run only this fixture by name (harness --fixture). Empty runs all."
         type: string
@@ -24,7 +28,7 @@ on:
         type: string
         default: ""
       rejudge_run_id:
-        description: "ID of a Real-world evals run (digits) whose pairs without a verdict to judge again (harness --rejudge). Nothing is explained: runs, fixture and generator_model are ignored then. Empty makes a new run."
+        description: "ID of a Real-world evals run (digits) whose pairs without a verdict to judge again (harness --rejudge). Nothing is explained: runs, fixture and generator_model are ignored then, and so is arms. Empty makes a new run."
         type: string
         default: ""
       rejudge_all:
@@ -79,6 +83,7 @@ jobs:
         shell: bash  # with pipefail, so that tee does not hide a failure
         env:
           RUNS: ${{ inputs.runs }}
+          ARMS: ${{ inputs.arms }}
           FIXTURE: ${{ inputs.fixture }}
           SEED: ${{ inputs.seed }}
           JUDGE_CONCURRENCY: ${{ inputs.judge_concurrency }}
@@ -109,6 +114,13 @@ jobs:
               exit 1
             fi
             args=(--runs "$RUNS")
+            if [ -n "$ARMS" ]; then
+              if ! [[ "$ARMS" =~ ^[a-z0-9]+(,[a-z0-9]+)*$ ]]; then
+                echo "::error::arms must be a comma-separated list of arm names, got '$ARMS'"
+                exit 1
+              fi
+              args+=(--arms "$ARMS")
+            fi
             if [ -n "$FIXTURE" ]; then
               args+=(--fixture "$FIXTURE")
             fi
