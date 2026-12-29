@@ -7,7 +7,6 @@ import contextlib
 import hashlib
 import io
 import json
-import logging
 import os
 import random
 import subprocess
@@ -606,10 +605,10 @@ class PromptTest(ClientTestCase):
 
     def test_the_pins_alone_when_nothing_was_retrieved(self):
         for retrieval in ({"side_effect": RuntimeError("no luck")}, {"return_value": []}):
-            with self.subTest(retrieval), self.without_index(**retrieval):
-                logger = logging.getLogger("evals.real_world.replay")
-                with patch.object(logger, "warning"):
-                    [(prompt, record)] = self.call_arms("c2")
+            with self.subTest(retrieval), self.without_index(**retrieval), patch(
+                "evals.real_world.replay.logger"
+            ):
+                [(prompt, record)] = self.call_arms("c2")
                 self.assertEqual(
                     self.source_section(prompt, record), f"\n\n{self.pins_section()}"
                 )

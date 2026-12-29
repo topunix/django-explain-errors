@@ -130,10 +130,13 @@ def without_pinned(retrieved, pins):
     ]
 
 
-def format_pins_and_chunks(pins, chunks, max_chars):
+def format_source(pins, chunks, max_chars):
     """The source section with `pins`, cut at PIN_MAX_CHARS, and then `chunks`, cut
     where the package cuts them if they are alone in a section of `max_chars`.
+    Without pins, it is the package's own.
     """
+    if not pins:
+        return format_chunks_for_prompt(chunks, max_chars)
     section = format_chunks_for_prompt(pins, PIN_MAX_CHARS)
     if max_chars > len(SOURCE_HEADING):  # else the cut is in the heading
         retrieved = format_chunks_for_prompt(chunks, max_chars)[len(SOURCE_HEADING):]
@@ -152,9 +155,7 @@ def explain(middleware, fixture, mapped, checkout, exception, pins=()):
     def format_section(retrieved, max_chars):
         chunks = without_pinned(retrieved, pins)
         parts.extend([(pins, PIN_MAX_CHARS), (chunks, max_chars)])
-        if not pins:
-            return format_chunks_for_prompt(chunks, max_chars)
-        return format_pins_and_chunks(pins, chunks, max_chars)
+        return format_source(pins, chunks, max_chars)
 
     # Not called if RAG is off, or if retrieval failed and there are no pins.
     formatting = patch("explain_errors.middleware.format_chunks_for_prompt", format_section)
