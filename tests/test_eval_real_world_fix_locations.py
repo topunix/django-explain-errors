@@ -54,6 +54,14 @@ def call(*candidates, fixture="acme_no_orders", rag_enabled=True, top_k=3):
     return record
 
 
+def context(*spans):
+    """The "context" of a call whose prompt carried the chunks at `spans`."""
+    return [
+        {"path": path, "start_line": start, "end_line": end, "text": "x"}
+        for path, start, end in spans
+    ]
+
+
 class CountingTestCase(unittest.TestCase):
 
     def setUp(self):
@@ -111,9 +119,25 @@ class LandingStateTest(CountingTestCase):
             ("recall miss", [], call()),
         ):
             with self.subTest(expected, pinned=pinned):
-                self.assertEqual(
-                    fix_locations.landing_state({**record, "pinned": pinned}, spans), expected
-                )
+                record = {**record, "pinned": pinned, "context": context(*pinned)}
+                self.assertEqual(fix_locations.landing_state(record, spans), expected)
+
+    def test_a_pin_counts_only_if_the_prompt_carried_it(self):
+        spans = self.spans_of(VIEW)
+        views, models = self.path("views.py"), self.path("models.py")
+        pins = [[models, 1, 3], [views, 1, 3]]
+        retrieved = call(candidate(views, 1, 3))
+        for expected, carried, record in (
+            ("pinned", pins, retrieved),
+            ("retrieved", pins[:1], retrieved),
+            ("recall miss", pins[:1], call()),
+            ("no record", [], {**call(), "retrieval": None}),
+            # A retrieved chunk that is no pin does not make the location pinned.
+            ("retrieved", [pins[0], [views, 2, 3]], retrieved),
+        ):
+            with self.subTest(expected, carried=carried):
+                record = {**record, "pinned": pins, "context": context(*carried)}
+                self.assertEqual(fix_locations.landing_state(record, spans), expected)
 
     def test_the_best_of_the_matching_candidates_counts(self):
         views = self.path("views.py")
@@ -277,8 +301,8 @@ class CommandTest(CountingTestCase):
         pins = [["src/shop/views.py", 1, 3], ["src/shop/models.py", 1, 1]]
         self.save(calls=[
             {**call(rag_enabled=False), "arm": "off"},
-            {**retrieved, "arm": "c2", "pinned": pins},
-            {**retrieved, "arm": "c2", "pinned": [], "retrieval": None},
+            {**retrieved, "arm": "c2", "pinned": pins, "context": context(*pins)},
+            {**retrieved, "arm": "c2", "pinned": [], "context": [], "retrieval": None},
             {**retrieved, "arm": "a"},
         ])
         lines = self.run_main()
@@ -299,6 +323,16 @@ class CommandTest(CountingTestCase):
         # Without pins, the report is that of a file without arms.
         self.save(calls=[retrieved])
         self.assertEqual(plain[2:], self.run_main())
+
+    def test_the_report_of_a_pin_that_did_not_fit(self):
+        pins = [["src/shop/models.py", 1, 1], ["src/shop/views.py", 1, 3]]
+        self.save(calls=[
+            {**call(), "arm": "c2", "pinned": pins, "context": context(*pins[:carried])}
+            for carried in (2, 1)
+        ])
+        lines = self.run_main()
+        self.assertIn("| pinned | 1 | 1 | 2 | 3 |", lines)
+        self.assertIn("| recall miss | 1 | 3 | 0 | 1 |", lines)
 
     def assert_exits(self, message):
         with self.assertRaises(SystemExit) as raised:

@@ -27,7 +27,8 @@ from evals.real_world.rejudge import (  # noqa: E402
 )
 from evals.run import spans_intersect  # noqa: E402
 
-# Where a location landed in a call's pins or its retrieval, the best first.
+# Where a location landed in the pins that a call's prompt carried or in its
+# retrieval, the best first.
 STATES = ("pinned", "retrieved", "dropped by dedup", "ranking miss", "recall miss", "no record")
 
 # In the functions that count, `spans` is
@@ -51,9 +52,18 @@ def matching_candidates(call, spans):
     ]
 
 
+def carried_pins(call):
+    """The pins of `call` that its prompt had room for, whole or cut."""
+    carried = [
+        [chunk["path"], chunk["start_line"], chunk["end_line"]]
+        for chunk in call.get("context", [])
+    ]
+    return [pin for pin in call.get("pinned", []) if pin in carried]
+
+
 def landing_state(call, spans):
     """The one of STATES for a location with these `spans` in `call`."""
-    if any(spans_intersect(pin, span) for pin in call.get("pinned", []) for span in spans):
+    if any(spans_intersect(pin, span) for pin in carried_pins(call) for span in spans):
         return "pinned"
     if not call.get("retrieval"):
         return "no record"
@@ -215,17 +225,20 @@ def _spans_in(fixture, checkout):
 
 
 def _relocate(call, checkout):
-    """`call` with the paths of what it retrieved and pinned moved to `checkout`."""
+    """`call` with the paths of what it retrieved, and in an arm with pins those of
+    its pins and its context, moved to `checkout`.
+    """
     call = relocate_retrieval(call, checkout)
     if "pinned" not in call:
         return call
     pinned = [[str(checkout / path), start, end] for path, start, end in call["pinned"]]
-    return {**call, "pinned": pinned}
+    context = [{**chunk, "path": str(checkout / chunk["path"])} for chunk in call["context"]]
+    return {**call, "pinned": pinned, "context": context}
 
 
 def load(path, fixtures_dir, checkouts_dir):
     """What format_arms() takes, for the results file at `path`: its RAG-on calls,
-    with the paths of what they retrieved and pinned in the local checkouts, the
+    with the paths that are compared (see _relocate()) in the local checkouts, the
     spans of the expected fix locations in those, and the groups.
     """
     saved = load_results(path)
