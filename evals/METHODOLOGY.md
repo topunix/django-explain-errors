@@ -2,6 +2,14 @@
 
 History of how the eval questions evolved and harness bugs that affected past results. Current results and limitations are in README.md.
 
+**2027-01-02: indexing waits out a rate limit, and an unusable reply is recorded.**
+Two real-world runs of 2026-12-30 died while indexing, because two runs at once
+passed the embedding provider's tokens-per-minute limit. Such a build is now
+tried again, for at most 5 attempts. Two judgments of that day failed with
+invalid JSON and the record did not say what the reply was, so a judge failure
+now keeps the start of the reply in `raw_reply`. Neither change alters what is
+judged or how.
+
 **2026-12-30: four real-world runs, and the judge is reached by another route.**
 The first two ran the harness at 9845351: a re-baseline of arm `a` against `off` under the
 judge source of the entry below (run 52653411258), and arms `c1` and `c2` against

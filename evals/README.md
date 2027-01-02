@@ -99,6 +99,18 @@ generator, and mixing them would defeat the point of an independent judge.
 | `EVAL_JUDGE_BASE_URL` | e.g. an OpenRouter URL |
 | `EVAL_JUDGE_MODEL` | required, e.g. an OpenRouter model slug |
 
+`EVAL_JUDGE_BASE_URL` and `EVAL_JUDGE_MODEL` go together. They can point at
+either of these:
+
+| Route | `EVAL_JUDGE_BASE_URL` | `EVAL_JUDGE_MODEL` |
+|---|---|---|
+| OpenRouter | `https://openrouter.ai/api/v1` | `anthropic/claude-sonnet-5` |
+| Anthropic API | `https://api.anthropic.com/v1/` | `claude-sonnet-5` |
+
+A results file records the judge's name. A saved file can only be judged again
+under the name it records, even if another name is the same model, unless every
+pair is judged again (see [Judging a saved file again](#judging-a-saved-file-again)).
+
 **RAG embeddings** reuse the generator's `OPENAI_API_KEY` /
 `OPENAI_BASE_URL`, same as production (`explain_errors.rag`).
 
@@ -379,6 +391,16 @@ so and exits.
 It uses the generator's and the judge's environment variables above, and needs
 the `[rag]` extra and git. Indexes are cached, so a second run embeds only its queries.
 
+The embedding provider limits tokens per minute, which two runs indexing at once
+can pass. If it refuses an index build for its rate limit, the run waits 60
+seconds and builds that fixture's index again, for at most 5 attempts in all, and
+prints a line for each wait. Each retried attempt embeds the fixture again from
+the start, so what the provider had accepted before it refused is paid for again.
+The estimated cost and the $0.10 limit are for one attempt. The run stops after
+the last attempt, and at once if the account is out of quota
+(`insufficient_quota`) or for any other API error. A failed attempt leaves no
+index file.
+
 It writes `evals/results/real-world-<timestamp>.json` (git-ignored):
 
 | Field | Meaning |
@@ -623,6 +645,14 @@ A judge response that has content but doesn't parse (see
 judge failure, as is a comparison that exhausts its retries. Judge failures
 are counted separately and excluded from the win counts and per-question
 tallies. They are never silently dropped and never counted as ties.
+
+A judgment that is a judge failure, in the synthetic and the real-world results
+file, has `raw_reply`. If the reply did not parse, or had an empty claims list
+for an explanation with specific claims, it is the first 4,000 characters of that
+reply (`RAW_REPLY_MAX_CHARS`), so the place that an error names can be past the
+cut. It is `null` if there was no reply to use: an API error, an empty reply, or
+a reply that hit the output cap with no content. A successful judgment does not
+have the field, and neither does a skipped pair. Files written before it lack it.
 
 ### Judge sources
 
