@@ -1117,7 +1117,8 @@ A new run will not give the same counts.
 
 Read the numbers below with these in mind:
 
-- `c1` and `c2` were each judged against `a`, never against each other.
+- In runs 1 to 4, `c1` and `c2` were each judged against `a`, not against each
+  other. Run 5 (below) judges `c2` against `c1`.
 - Arm `a`'s explanations were generated again in run 2, so its numbers there
   differ from run 1.
 - The same arm `a` explanations were scored `identifies_cause` 30 times in the
@@ -1310,8 +1311,73 @@ The two runs are independent generations.
 | `c1` | 46 | 21 | 15 | 9, 3, 2 |
 | `c2` | 38 | 17 | 24 | 7, 1, 6 |
 
-Over both runs, `c1` and `c2` did about equally against `a`. They were still never
-judged against each other.
+Over both runs, `c1` and `c2` did about equally against `a`. They were not judged
+against each other in runs 1 to 4. Run 5 does it.
+
+### The run of 2027-01-02
+
+**Provisional until `judge-calibration-set` passes. No decision rule is applied to
+these results.**
+
+#### Run 5: arm `c2` against arm `c1` (provisional)
+
+Real-world evals run 53332146896, `real-world-20270102T175528Z.json`, harness at
+4001845, arms `c1,c2` (`c1` is the baseline), `runs` 3, seed 42, generator
+`gpt-6-luna`, judge `claude-sonnet-5` through the Anthropic API, judge
+concurrency 2, 14 fixtures. Of 84 generator calls there were 0 generation
+failures and 0 retrieval failures. All 42 of 42 comparisons were judged, with 0
+skipped, 0 judge failures and 0 retries.
+
+| Comparison | Group | `c2` wins | `c1` wins | Ties |
+|---|---|---|---|---|
+| `c2` against `c1` | `fix_in_traceback` | 13 | 11 | 6 |
+| `c2` against `c1` | `fix_outside_traceback` | 3 | 3 | 6 |
+| `c2` against `c1` | **Overall** | **16** | **14** | **12** |
+
+By fixture, `c2` was ahead in 4, behind in 7 and level in 3.
+
+Yes answers, out of 42 judged comparisons:
+
+| Question | `c2` yes | `c1` yes |
+|---|---|---|
+| `identifies_cause` | 37 | 32 |
+| `points_to_fix_location` | 14 | 11 |
+| `fix_would_work` | 37 | 31 |
+| `written_for_learner` | 42 | 42 |
+| `no_fabrication` | 32 | 35 |
+
+Claims: 259 for `c2` and 249 for `c1`.
+
+| Arm | Median latency | Mean prompt tokens | Mean completion tokens |
+|---|---|---|---|
+| `c1` | 4.82 s | 1,658 | 455 |
+| `c2` | 4.57 s | 2,370 | 457 |
+
+Wins by where the fix sits in the traceback, as `c2` wins, `c1` wins, ties:
+
+| Fix location is in | Fixtures | `c2`, `c1`, ties |
+|---|---|---|
+| the innermost project frame | 4 | 3, 7, 2 |
+| another project frame | 5 | 10, 3, 2 |
+| no frame | 5 | 3, 4, 8 |
+
+The judge used 224,526 prompt and 241,329 completion tokens, $2.86, in 1,199
+seconds. The generator took 413 seconds.
+
+Of the 30 comparisons with a winner, the explanation shown second (B) won 20 and
+the one shown first (A) won 10. Positions are drawn at random, so this favors
+neither arm, but it is something `judge-calibration-set` should check.
+
+To reproduce it, run the workflow on 4001845 with `runs` 3, `seed` 42,
+`judge_concurrency` 2 and arms `c1,c2`, or locally, with the environment variables
+under "Replaying real-world fixtures":
+
+```bash
+git checkout 4001845
+python evals/real_world/run.py --runs 3 --seed 42 --judge-concurrency 2 --arms c1,c2
+```
+
+A new run will not give the same counts.
 
 ## Spot-checking claim statuses
 

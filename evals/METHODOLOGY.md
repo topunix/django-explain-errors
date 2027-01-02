@@ -2,6 +2,12 @@
 
 History of how the eval questions evolved and harness bugs that affected past results. Current results and limitations are in README.md.
 
+**2027-01-02: arms `c1` and `c2` are judged against each other.**
+Real-world evals run 53332146896 ran the harness at 4001845 with arms `c1,c2`, so
+`c1` is the baseline. In the four runs of 2026-12-30 the two were never judged
+against each other. No code or judge change goes with it. Results are provisional
+and are in "Real-world set (provisional)" in README.md.
+
 **2027-01-02: indexing waits out a rate limit, and an unusable reply is recorded.**
 Two real-world runs of 2026-12-30 died while indexing, because two runs at once
 passed the embedding provider's tokens-per-minute limit. Such a build is now
