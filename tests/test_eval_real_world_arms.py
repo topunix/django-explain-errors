@@ -22,6 +22,7 @@ from evals.real_world.judging import (
     pair_contexts,
     tally,
     tally_comparisons,
+    tally_retrieval,
 )
 from tests._eval_real_world_e2e_runner import judge_reply
 from tests.test_eval_real_world import FIXTURE, TRACEBACK
@@ -42,7 +43,8 @@ def call(arm, run_index=0, fixture=FIXTURE["name"], **changes):
     }
     if arm != "off":
         chunk = {"path": f"src/shop/{arm}.py", "start_line": 1, "end_line": 2, "text": f"# {arm}"}
-        record.update(retrieval={"top_k": 1, "candidates": []}, context=[chunk])
+        retrieval = None if arm in ("b1", "b2") else {"top_k": 1, "candidates": []}
+        record.update(retrieval=retrieval, context=[chunk])
     return {**record, **changes}
 
 
@@ -145,6 +147,21 @@ class JudgeComparisonsTest(JudgingTestCase):
             [judgment["overlap"] for [judgment] in judged.values()], ["no_overlap", "overlap"]
         )
 
+    def test_an_arm_that_does_not_retrieve(self):
+        """Judged like any other, here against the arm that retrieves as well."""
+        judged, [prompt] = self.judge(("c1", "b1"), [call("c1"), call("b1")])
+        [(comparison, [judgment])] = judged.items()
+        self.assertEqual(comparison.key, "b1_vs_c1")
+        self.assertEqual((judgment["candidate"], judgment["baseline"]), ("b1", "c1"))
+        # The shared source has the context of both calls.
+        self.assertEqual(
+            judgment["source_added"], [["src/shop/b1.py", 1, 2], ["src/shop/c1.py", 1, 2]]
+        )
+        for arm in ("b1", "c1"):
+            self.assertIn(f"### src/shop/{arm}.py:1-2\n```\n# {arm}\n```", prompt)
+        # The candidate has no retrieval that could overlap with the source.
+        self.assertEqual(judgment["overlap"], "unknown")
+
     def test_the_order_of_the_draws(self):
         """By comparison, then by fixture, then by run."""
         fixtures = [self.fixture(name=name) for name in ("one", "two")]
@@ -197,6 +214,32 @@ class JudgeComparisonsTest(JudgingTestCase):
         judged, _ = self.judge(self.ARMS[:2], calls)
         [judgments] = judged.values()
         self.assertEqual(tally_comparisons(judged, calls), tally(judgments, calls[:4]))
+
+
+class RetrievalFailuresTest(unittest.TestCase):
+    """Only a call that was to retrieve can fail to."""
+
+    CALLS = [call("a"), call("c1", 0), call("c1", 1, retrieval=None), call("b1", 0), call("b1", 1)]
+
+    def test_the_counts(self):
+        self.assertEqual(tally_retrieval(self.CALLS), {"failures": 1, "calls": 3})
+        for arms, failures, calls in (
+            (("a", "b1"), 0, 1), (("c1", "b1"), 1, 2), (("b1", "b2"), 0, 0)
+        ):
+            [comparison] = comparisons(arms)
+            with self.subTest(comparison.key):
+                self.assertEqual(
+                    tally([], comparison.calls_in(self.CALLS))["retrieval"],
+                    {"failures": failures, "calls": calls},
+                )
+
+    def test_the_lines_that_are_printed(self):
+        rest = "median latency 1.00s, mean prompt tokens 100, mean completion tokens 20"
+        self.assertEqual(list(describe_arms(self.CALLS)), [
+            f"a: 1 calls, 0 generation failures, 0 retrieval failures, {rest}",
+            f"c1: 2 calls, 0 generation failures, 1 retrieval failures, {rest}",
+            f"b1: 2 calls, 0 generation failures, {rest}",
+        ])
 
 
 class DescribeArmsTest(unittest.TestCase):

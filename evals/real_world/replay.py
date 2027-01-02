@@ -215,7 +215,8 @@ def record_call(middleware, fixture, mapped, checkout, exception, arm, run_index
     fields that evals/run.py records for a call, except for "group" and
     "status_code": there is no request here. It also has "arm", in any arm but OFF
     "context", the chunks that its prompt carried, and in one with pins "pinned",
-    the [path, start, end] of each pin.
+    the [path, start, end] of each pin. Its "retrieval" is None if retrieval failed,
+    and always in an arm that pins source and does not retrieve.
     """
     pins = arm_pins(arm, mapped, checkout)
     start = time.perf_counter()
