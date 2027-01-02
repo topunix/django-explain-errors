@@ -81,12 +81,13 @@ Dated 2026-12-28. All are topunix's decisions.
   reason: under the shared budget, (c2) left no room for retrieved chunks in about 11
   of the 14 fixtures, and cut off the pin that holds the fix in 2.
 
-Dated 2026-12-29. These are topunix's decisions.
+Dated 2027-01-02. These are topunix's decisions.
 
-- pinned-frame-retrieval is built next, for the innermost project frame only,
-  ahead of arms (f), (b), (d) and (e), which are then judged against it. The
-  reason is that (c1) did at least as well as (c2) against (a) at 22% more prompt
-  tokens than (a) against 74%.
+- No decision rule is applied to the results of arms (c1) and (c2), which are
+  provisional until judge-calibration-set passes.
+- The queue order is unchanged.
+- Over two runs, the results lean to pinning the innermost project frame only, on
+  cost. That is a leaning, not a decision.
 
 ## Known evidence
 
@@ -143,7 +144,7 @@ part of the report.
 
 ## Results of arms c1 and c2
 
-Provisional, as the roadmap entry requires. Real-world evals run 52658541296,
+Provisional, as the roadmap entry requires. Run 2: Real-world evals run 52658541296,
 `real-world-20261230T022607Z.json`, harness at 9845351, runs 3, seed 42. For the
 rest, see "Real-world set (provisional)" in `evals/README.md`. (c1) and (c2) were
 each judged against (a), never against each other.
@@ -174,3 +175,29 @@ Wins by where the fix sits in the traceback, as arm wins, (a) wins, ties:
 | the innermost project frame | 4 | 8, 2, 2 | 7, 1, 4 |
 | another project frame | 5 | 10, 3, 1 | 8, 3, 3 |
 | no frame | 5 | 8, 4, 3 | 5, 3, 7 |
+
+Run 4, a second arms run (provisional): Real-world evals run 52675649666,
+`real-world-20261230T043410Z.json`, harness at 9845351, runs 3, seed 43.
+
+| Against arm (a) | Arm wins | (a) wins | Ties |
+|---|---|---|---|
+| (c1), overall | 20 | 12 | 9 |
+| (c1), fix in traceback | 15 | 9 | 5 |
+| (c1), fix outside traceback | 5 | 3 | 4 |
+| (c2), overall | 18 | 10 | 10 |
+| (c2), fix in traceback | 16 | 4 | 6 |
+| (c2), fix outside traceback | 2 | 6 | 4 |
+
+Runs 2 and 4 together, which are independent generations (provisional):
+
+| Against arm (a) | Arm wins | (a) wins | Ties | Fixtures ahead, behind, level |
+|---|---|---|---|---|
+| (c1) | 46 | 21 | 15 | 9, 3, 2 |
+| (c2) | 38 | 17 | 24 | 7, 1, 6 |
+
+Run 3 judged every pair of run 2 again (provisional): Real-world evals run
+52675588117. Over the 81 comparisons judged in both, the judge gave the same
+verdict in 61 (75%), with Cohen's kappa 0.58. 4 changed from one side to the other
+and 16 changed to or from a tie. It was 33 of 40 for (c1) and 28 of 41 for (c2).
+This is the judge's agreement with itself, not with a human. For the rest, see
+"Real-world set (provisional)" in `evals/README.md`.
