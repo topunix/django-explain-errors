@@ -33,51 +33,7 @@ prompt, re-calibrate, and re-run them. Then pinned-frame-retrieval as the produc
 the arms eval, then small user-facing items, then docs links. Each run changes one variable
 relative to the previous baseline.
 
-1. **pinned-frame-retrieval**: the eval harness showed RAG-on can anchor on an adjacent
-   retrieved chunk instead of the one that matters. missing_post_key redirected the fix
-   to a retrieved template instead of the view.
-   Evidence: on the real-world set the fix's file was among the retrieved candidates in 24
-   of 42 RAG-on calls and among the returned chunks in 9.
-   Root cause (code read, Oct 2026): retrieval is vector similarity only. The innermost
-   project frame's file and line shape the query text but are never matched against the
-   stored `file_path`, `start_line` and `end_line`, so the chunk containing the failing
-   line is not guaranteed to be retrieved, and the one-chunk-per-file dedup can drop it.
-   Shape: at error time, read the failing project frame's file from disk, parse it with
-   `ast`, and find the smallest enclosing function, method, or class containing the failing
-   line. If nothing encloses it, or the file fails to parse, fall back to a line window
-   around the line. Pin that source first in the prompt, labeled as the failing location,
-   ahead of the vector search results. Drop vector results that overlap the pinned range.
-   KNN results still follow, since the cause is often in related code the traceback does
-   not name (a form, a template, a model).
-   Why it reads from disk instead of querying the index by file and line:
-   - Index line numbers drift after edits until the index is rebuilt, and `build_index()`
-     is a full rebuild with no per-file mtime or hash.
-   - Module-level lines have no chunk: a `.py` file with at least one top-level def drops
-     its module-level code.
-   - A method would return its whole class, since Python chunks are top-level defs only.
-   Indexer gap this does not fix: vector chunks are whole top-level classes (precision
-   loss, and possible embedding input-limit failure on large classes), and module-level
-   code is dropped from `.py` files that have a top-level def. Pinned-frame-retrieval fixes
-   the failing frame only, not vector search.
-   Works without the `[rag]` extra installed.
-   Separate knob: lowering `EXPLAIN_ERRORS_RAG_TOP_K` is not tested in retrieval-arms-eval,
-   and is not bundled into this change. Revisit only if arm (c) wins with a token cost
-   noticeably higher than (a).
-   Depends on the loose end about two frame classifiers (`_is_project_path` versus the
-   `tracebacks.py` heuristic): choosing the failing project frame needs one answer to
-   "which frames are project frames", so consolidate first or in the same branch.
-   Resolve before starting (owner decisions, no defaults chosen here):
-   - (a) Settled 2026-12-29 by topunix: the innermost project frame only. In
-     provisional results, arm (c1) did at least as well as (c2) against arm (a), with
-     22% more prompt tokens than (a) against 74% (see "Real-world set (provisional)"
-     in `evals/README.md`).
-   - (b) Fallback line window size.
-   Test with the harness before and after. missing_post_key is the target case.
-   Gated: ships only if arm (c) beats arm (a) in non-provisional retrieval-arms-eval results.
-   Verify: the retriever path on `main` runs the `ast` pinned-frame lookup by default, with
-   no switch or flag gating it.
-
-2. **retrieval-arms-eval** (harness work): compare retrieval combinations before building
+1. **retrieval-arms-eval** (harness work): compare retrieval combinations before building
    any of them. Arms:
    - (a) RAG as shipped, the baseline.
    - (b) ast only: pinned frame, no index.
@@ -120,14 +76,13 @@ relative to the previous baseline.
    - Consider hybrid keyword plus vector retrieval for the package only if (f) beats (a),
      and compare it against (c) before choosing.
    Arms (c1) and (c2) have been run, with provisional results (see "Real-world set
-   (provisional)" in `evals/README.md`). The remaining arms follow
-   pinned-frame-retrieval.
+   (provisional)" in `evals/README.md`).
    May be built and run before judge-calibration-set. Until the judge configuration used
    passes calibration, report results as provisional and do not apply the decision rules
    above.
    Verify: `evals/README.md` records harness runs of arms (a) to (d) and (f).
 
-3. **judge-calibration-set** (harness work): measure how often the judge agrees with a
+2. **judge-calibration-set** (harness work): measure how often the judge agrees with a
    human, instead of assuming it.
    `evals/spotcheck.py` covers one failure direction only: claims marked "contradicted"
    that still name real source identifiers, on a filtered sample. It never checks claims
@@ -149,7 +104,7 @@ relative to the previous baseline.
    the agreement rates in `evals/README.md` next to the results they qualify.
    Verify: `evals/README.md` on `main` reports a judge-human agreement rate.
 
-4. **real-world-fix-validity** (harness work, not started): decide whether and how to check
+3. **real-world-fix-validity** (harness work, not started): decide whether and how to check
    proposed fixes on the real-world set in `evals/real_world/`.
    It is not a rerun of the synthetic pipeline: that pipeline applies a patch and runs a
    per-fixture oracle. These projects have no oracle, and fetched source is never
@@ -158,6 +113,51 @@ relative to the previous baseline.
    using each fixture's `fix.diff` and `expected_fix_locations`.
    Verify: `evals/METHODOLOGY.md` records the decision, and if a method is adopted,
    `evals/README.md` reports a run.
+
+4. **pinned-frame-retrieval**: the eval harness showed RAG-on can anchor on an adjacent
+   retrieved chunk instead of the one that matters. missing_post_key redirected the fix
+   to a retrieved template instead of the view.
+   Evidence: on the real-world set the fix's file was among the retrieved candidates in 24
+   of 42 RAG-on calls and among the returned chunks in 9.
+   Root cause (code read, Oct 2026): retrieval is vector similarity only. The innermost
+   project frame's file and line shape the query text but are never matched against the
+   stored `file_path`, `start_line` and `end_line`, so the chunk containing the failing
+   line is not guaranteed to be retrieved, and the one-chunk-per-file dedup can drop it.
+   Shape: at error time, read the failing project frame's file from disk, parse it with
+   `ast`, and find the smallest enclosing function, method, or class containing the failing
+   line. If nothing encloses it, or the file fails to parse, fall back to a line window
+   around the line. Pin that source first in the prompt, labeled as the failing location,
+   ahead of the vector search results. Drop vector results that overlap the pinned range.
+   KNN results still follow, since the cause is often in related code the traceback does
+   not name (a form, a template, a model).
+   Why it reads from disk instead of querying the index by file and line:
+   - Index line numbers drift after edits until the index is rebuilt, and `build_index()`
+     is a full rebuild with no per-file mtime or hash.
+   - Module-level lines have no chunk: a `.py` file with at least one top-level def drops
+     its module-level code.
+   - A method would return its whole class, since Python chunks are top-level defs only.
+   Indexer gap this does not fix: vector chunks are whole top-level classes (precision
+   loss, and possible embedding input-limit failure on large classes), and module-level
+   code is dropped from `.py` files that have a top-level def. Pinned-frame-retrieval fixes
+   the failing frame only, not vector search.
+   Works without the `[rag]` extra installed.
+   Separate knob: lowering `EXPLAIN_ERRORS_RAG_TOP_K` is not tested in retrieval-arms-eval,
+   and is not bundled into this change. Revisit only if arm (c) wins with a token cost
+   noticeably higher than (a).
+   Depends on the loose end about two frame classifiers (`_is_project_path` versus the
+   `tracebacks.py` heuristic): choosing the failing project frame needs one answer to
+   "which frames are project frames", so consolidate first or in the same branch.
+   Resolve before starting (owner decisions, no defaults chosen here):
+   - (a) Innermost project frame only, or every project frame. Over two provisional arms
+     runs, (c1) and (c2) did about equally against arm (a), and (c1) adds 22% to arm (a)'s
+     prompt tokens against 74% for (c2), so the results lean to the innermost frame only on
+     cost; this is not settled until the results are non-provisional (see "Real-world set
+     (provisional)" in `evals/README.md`).
+   - (b) Fallback line window size.
+   Test with the harness before and after. missing_post_key is the target case.
+   Gated: ships only if arm (c) beats arm (a) in non-provisional retrieval-arms-eval results.
+   Verify: the retriever path on `main` runs the `ast` pinned-frame lookup by default, with
+   no switch or flag gating it.
 
 5. **README restructure**: move the "Debug page injection" section up, next to
    Usage, and trim Usage step 2, which repeats it; reduce "Async Support" to
