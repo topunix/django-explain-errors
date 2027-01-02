@@ -1050,9 +1050,10 @@ file without arms has one report, without headings.
 ### The runs of 2026-12-30
 
 **Provisional until `judge-calibration-set` passes. No decision rule is applied to
-these results.** Two runs: a re-baseline of arm `a` against RAG-off (`off`) under
-the new judge source, and a run of arms `c1` and `c2` against arm `a`. The arms
-are under "The arms" in METHODOLOGY.md.
+these results.** Four runs: a re-baseline of arm `a` against RAG-off (`off`) under
+the new judge source, a run of arms `c1` and `c2` against arm `a`, a second
+judging of that run, and a second run of the same arms. The arms are under "The
+arms" in METHODOLOGY.md.
 
 | | Run 1, re-baseline | Run 2, arms |
 |---|---|---|
@@ -1069,10 +1070,10 @@ are under "The arms" in METHODOLOGY.md.
 
 The judge is the same model as in the run of 2026-12-27, reached by another
 route: through the Anthropic API here, and as `anthropic/claude-sonnet-5`
-through OpenRouter before. In both runs the judge was shown the shared source,
+through OpenRouter before. In all four runs the judge was shown the shared source,
 with the retrieved context (see "Judging a replay" in METHODOLOGY.md).
 
-To reproduce them, run the workflow on that commit with `runs` 3, `seed` 42,
+To reproduce runs 1 and 2, run the workflow on that commit with `runs` 3, `seed` 42,
 `judge_concurrency` 2 and the `arms` above, or locally, with the environment
 variables under "Replaying real-world fixtures":
 
@@ -1184,6 +1185,103 @@ Wins by where the fix sits in the traceback, as arm wins, `a` wins, ties:
 
 The judge used 407,086 prompt and 455,413 completion tokens, $5.37, in 2,284
 seconds. The generator took 683 seconds.
+
+Runs 3 and 4 were made on 2026-12-30, with the harness at 9845351, the generator
+`gpt-6-luna`, the judge `claude-sonnet-5` through the Anthropic API, judge
+concurrency 2 and the same 14 fixtures.
+
+#### Run 3: run 2 judged again (provisional)
+
+Real-world evals run 52675588117, `real-world-20261230T044147Z.json`. It judged
+every pair of run 2 again (`rejudge_run_id` 52658541296 with `rejudge_all`): the
+same explanations from run 2's 126 generator calls, in the same A/B positions,
+with the same judge. Of 82 comparisons, 81 were judged, with 1 judge failure
+(`linkding-1348` run index 1, `c1` against `a`: the reply was not valid JSON). In
+each comparison 1 pair was skipped, as in run 2.
+
+| Comparison | Group | Arm wins | `a` wins | Ties |
+|---|---|---|---|---|
+| `c1` against `a` | `fix_in_traceback` | 20 | 4 | 4 |
+| `c1` against `a` | `fix_outside_traceback` | 5 | 4 | 3 |
+| `c1` against `a` | **Overall** | **25** | **8** | **7** |
+| `c2` against `a` | `fix_in_traceback` | 15 | 8 | 6 |
+| `c2` against `a` | `fix_outside_traceback` | 6 | 3 | 3 |
+| `c2` against `a` | **Overall** | **21** | **11** | **9** |
+
+How often the judge repeated itself, over the 81 comparisons judged in both run 2
+and run 3:
+
+- The same verdict in 61 (75%). Cohen's kappa was 0.58.
+- 4 verdicts changed from one side to the other, and 16 changed to or from a tie.
+- The same verdict in 33 of 40 for `c1`, and in 28 of 41 for `c2`.
+
+The same answer to each question, out of 162 (two explanations in each
+comparison):
+
+| Question | Same answer |
+|---|---|
+| `identifies_cause` | 150 |
+| `points_to_fix_location` | 156 |
+| `fix_would_work` | 148 |
+| `written_for_learner` | 160 |
+| `no_fabrication` | 137 |
+
+A single verdict is not fully repeatable, mostly around ties, while the totals
+moved little. This is the judge's agreement with itself, not with a human, and
+does not stand in for `judge-calibration-set`.
+
+The judge used 407,086 prompt and 463,046 completion tokens, $5.44, in 2,325
+seconds.
+
+#### Run 4: a second run of arms `c1` and `c2` against `a` (provisional)
+
+Real-world evals run 52675649666, `real-world-20261230T043410Z.json`, arms
+`a,c1,c2`, `runs` 3, seed 43. Of 126 generator calls, 3 failed (1 in arm `a`, 2
+in arm `c2`). For `c1` against `a`, 41 of 42 pairs were judged and 1 skipped. For
+`c2` against `a`, 38 of 42 were judged and 3 skipped, with 1 judge failure
+(`linkding-1348` run index 2: the reply was not valid JSON).
+
+| Comparison | Group | Arm wins | `a` wins | Ties |
+|---|---|---|---|---|
+| `c1` against `a` | `fix_in_traceback` | 15 | 9 | 5 |
+| `c1` against `a` | `fix_outside_traceback` | 5 | 3 | 4 |
+| `c1` against `a` | **Overall** | **20** | **12** | **9** |
+| `c2` against `a` | `fix_in_traceback` | 16 | 4 | 6 |
+| `c2` against `a` | `fix_outside_traceback` | 2 | 6 | 4 |
+| `c2` against `a` | **Overall** | **18** | **10** | **10** |
+
+Yes answers, out of 41 judged comparisons for `c1` and 38 for `c2`:
+
+| Question | `c1` yes | `a` yes, against `c1` | `c2` yes | `a` yes, against `c2` |
+|---|---|---|---|---|
+| `identifies_cause` | 32 | 30 | 30 | 26 |
+| `points_to_fix_location` | 12 | 11 | 12 | 11 |
+| `fix_would_work` | 34 | 30 | 34 | 28 |
+| `written_for_learner` | 41 | 41 | 38 | 38 |
+| `no_fabrication` | 33 | 28 | 34 | 25 |
+
+Mean prompt tokens were 1,363 for `a`, 1,658 for `c1` and 2,370 for `c2`, as in
+run 2.
+
+The judge used 395,079 prompt and 452,270 completion tokens, $5.31, in 2,310
+seconds. The generator took 708 seconds.
+
+Run 4's margins for both arms are smaller than run 2's.
+
+To reproduce it, run the workflow on 9845351 with `runs` 3, `seed` 43,
+`judge_concurrency` 2 and arms `a,c1,c2`. A new run will not give the same counts.
+
+#### Runs 2 and 4 together (provisional)
+
+The two runs are independent generations.
+
+| Against arm `a` | Arm wins | `a` wins | Ties | Fixtures ahead, behind, level |
+|---|---|---|---|---|
+| `c1` | 46 | 21 | 15 | 9, 3, 2 |
+| `c2` | 38 | 17 | 24 | 7, 1, 6 |
+
+Over both runs, `c1` and `c2` did about equally against `a`. They were still never
+judged against each other.
 
 ## Spot-checking claim statuses
 
