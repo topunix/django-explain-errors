@@ -15,7 +15,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 if str(REPO_ROOT) not in sys.path:  # run as a script
     sys.path.insert(0, str(REPO_ROOT))
 
-from evals.real_world.arms import arms_of  # noqa: E402
+from evals.real_world.arms import RETRIEVING_ARMS, arm_of, arms_of  # noqa: E402
 from evals.real_world.fetch import CHECKOUTS_DIR, FetchError, fetch_source  # noqa: E402
 from evals.real_world.judging import fix_location_spans, judge_fixture  # noqa: E402
 from evals.real_world.loader import FIXTURES_DIR, FixtureError, load_fixtures  # noqa: E402
@@ -30,6 +30,9 @@ from evals.run import spans_intersect  # noqa: E402
 # Where a location landed in the pins that a call's prompt carried or in its
 # retrieval, the best first.
 STATES = ("pinned", "retrieved", "dropped by dedup", "ranking miss", "recall miss", "no record")
+
+# The same for a call of an arm that pins source and does not retrieve.
+PIN_STATES = ("pinned", "not pinned")
 
 # In the functions that count, `spans` is
 # {fixture: {location: [(path, start_line, end_line), ...]}}, with the paths as
@@ -61,10 +64,21 @@ def carried_pins(call):
     return [pin for pin in call.get("pinned", []) if pin in carried]
 
 
+def _retrieves(call):
+    return arm_of(call) in RETRIEVING_ARMS
+
+
+def possible_states(call):
+    """The states that a location can have in a RAG-on `call`, the best first."""
+    return STATES if _retrieves(call) else PIN_STATES
+
+
 def landing_state(call, spans):
-    """The one of STATES for a location with these `spans` in `call`."""
+    """The one of possible_states() for a location with these `spans` in `call`."""
     if any(spans_intersect(pin, span) for pin in carried_pins(call) for span in spans):
         return "pinned"
+    if not _retrieves(call):
+        return "not pinned"
     if not call.get("retrieval"):
         return "no record"
     matches = matching_candidates(call, spans)
@@ -95,7 +109,7 @@ def tally_calls(calls, spans):
     return Counter(
         min(
             (landing_state(call, of_location) for of_location in spans[call["fixture"]].values()),
-            key=STATES.index,
+            key=possible_states(call).index,
         )
         for call in _rag_on(calls)
     )
@@ -161,16 +175,34 @@ def format_arms(calls, spans, groups):
     )
 
 
-def format_report(calls, spans, groups):
-    """The report as markdown. `groups` is {fixture: group}. It has the state
-    "pinned" only if the arm of `calls` is one with pins.
-    """
-    states = STATES if any("pinned" in call for call in calls) else STATES[1:]
+def _describe_retrieval(calls):
+    """The first line of the report of an arm that retrieves."""
     top_ks, sizes = recorded_sizes(calls)
     top_k = ", ".join(map(str, top_ks)) or "not recorded"
     candidates = "none"
     if sizes:
         candidates = str(sizes[0]) if len(sizes) == 1 else f"{sizes[0]} to {sizes[-1]}"
+    return (
+        f"top_k: {top_k}. Candidates recorded per call: {candidates}. "
+        '"recall miss" means "not among those recorded candidates".'
+    )
+
+
+def format_report(calls, spans, groups):
+    """The report as markdown. `groups` is {fixture: group}. It has the state
+    "pinned" only if the arm of `calls` is one with pins, and the best rank only if
+    it is one that retrieves.
+    """
+    retrieving = all(map(_retrieves, _rag_on(calls)))
+    if retrieving:
+        intro = _describe_retrieval(calls)
+        states = STATES if any("pinned" in call for call in calls) else STATES[1:]
+    else:
+        intro = (
+            'This arm retrieves nothing. "not pinned" means that no pin in the prompt '
+            "overlaps the location."
+        )
+        states = PIN_STATES
     columns = [
         tally(calls, of_level)
         for of_level in (spans, whole_files(spans))
@@ -181,18 +213,19 @@ def format_report(calls, spans, groups):
          "Calls, file level", "Pairs, file level"],
         [[state, *(column[state] for column in columns)] for state in states],
     )
-    locations = _table(
-        ["Fixture", "Location", "Group", "RAG-on calls", *states, "best rank"],
-        [
-            [fixture, location, groups[fixture], row["calls"],
-             *(row["states"][state] for state in states),
-             "" if row["best_rank"] is None else row["best_rank"]]
-            for (fixture, location), row in tally_locations(calls, spans).items()
-        ],
-    )
+    by_location = tally_locations(calls, spans)
+    header = ["Fixture", "Location", "Group", "RAG-on calls", *states]
+    lines = [
+        [fixture, location, groups[fixture], row["calls"],
+         *(row["states"][state] for state in states)]
+        for (fixture, location), row in by_location.items()
+    ]
+    if retrieving:
+        header.append("best rank")
+        for line, row in zip(lines, by_location.values()):
+            line.append("" if row["best_rank"] is None else row["best_rank"])
     return "\n".join([
-        f"top_k: {top_k}. Candidates recorded per call: {candidates}. "
-        '"recall miss" means "not among those recorded candidates".',
+        intro,
         "",
         "## Totals",
         "",
@@ -202,7 +235,7 @@ def format_report(calls, spans, groups):
         "",
         "## By location, chunk level",
         "",
-        *locations,
+        *_table(header, lines),
     ])
 
 

@@ -13,7 +13,7 @@ from pathlib import Path
 from types import SimpleNamespace, TracebackType
 from unittest.mock import patch
 
-from evals.real_world.arms import OFF
+from evals.real_world.arms import OFF, RETRIEVING_ARMS
 from evals.real_world.pins import every_frame_pins, innermost_pins
 from evals.real_world.tracebacks import is_library_file, parse_traceback
 from evals.run import _capture_call, is_generation_failure, spans_intersect
@@ -22,7 +22,12 @@ from explain_errors.rag.retriever import format_chunks_for_prompt
 logger = logging.getLogger(__name__)
 
 # The arms that pin source, and what they pin.
-PINS = {"c1": innermost_pins, "c2": every_frame_pins}
+PINS = {
+    "b1": innermost_pins,
+    "b2": every_frame_pins,
+    "c1": innermost_pins,
+    "c2": every_frame_pins,
+}
 
 # The most characters of the prompt that the pins of a call can take up, all
 # together, with the section's heading and their own headers. The package's note of
@@ -117,6 +122,13 @@ def surviving_retrieval_failure():
         yield
 
 
+def without_retrieval():
+    """A patch that has the middleware get no chunks, and not call the package's
+    retrieval: no query is embedded and no index is read.
+    """
+    return patch("explain_errors.middleware.retrieve_chunks", lambda exception: [])
+
+
 def _span(chunk):
     return chunk["file_path"], chunk["start_line"], chunk["end_line"]
 
@@ -145,10 +157,11 @@ def format_source(pins, chunks, max_chars):
     return section
 
 
-def explain(middleware, fixture, mapped, checkout, exception, pins=()):
+def explain(middleware, fixture, mapped, checkout, exception, pins=(), retrieving=True):
     """The explanation of `exception`, or None if the model gave none, and the
     chunks that the prompt for it carried (see carried_chunks()), `pins` first.
-    Without pins, the prompt is the package's own.
+    Without pins, the prompt is the package's own. If not `retrieving`, the pins are
+    all that its source section has.
     """
     parts = []  # the chunks of the source section and their limit, pins first
 
@@ -159,7 +172,12 @@ def explain(middleware, fixture, mapped, checkout, exception, pins=()):
 
     # Not called if RAG is off, or if retrieval failed and there are no pins.
     formatting = patch("explain_errors.middleware.format_chunks_for_prompt", format_section)
-    retrieval = surviving_retrieval_failure() if pins else nullcontext()
+    if not retrieving:
+        retrieval = without_retrieval()
+    elif pins:
+        retrieval = surviving_retrieval_failure()
+    else:
+        retrieval = nullcontext()
     with recorded_text(fixture, mapped), retrieval, formatting:
         prompt = middleware._build_prompt(exception)
     # Not in format_section(), where the middleware would catch an error in it.
@@ -199,12 +217,16 @@ def record_call(middleware, fixture, mapped, checkout, exception, arm, run_index
     fields that evals/run.py records for a call, except for "group" and
     "status_code": there is no request here. It also has "arm", in any arm but OFF
     "context", the chunks that its prompt carried, and in one with pins "pinned",
-    the [path, start, end] of each pin.
+    the [path, start, end] of each pin. Its "retrieval" is None if retrieval failed,
+    and always in an arm that pins source and does not retrieve.
     """
     pins = arm_pins(arm, mapped, checkout)
     start = time.perf_counter()
     (explanation, context), captured = _capture_call(
-        lambda: explain(middleware, fixture, mapped, checkout, exception, pins)
+        lambda: explain(
+            middleware, fixture, mapped, checkout, exception, pins,
+            retrieving=arm in RETRIEVING_ARMS,
+        )
     )
     call = {
         "fixture": fixture.name,

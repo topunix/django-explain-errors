@@ -2,6 +2,13 @@
 
 History of how the eval questions evolved and harness bugs that affected past results. Current results and limitations are in README.md.
 
+**2027-01-02: arms `b1` and `b2`, pinned frames without retrieval.**
+They have the pins of `c1` and `c2` and nothing from the index, so that each can be
+compared with its twin to see what retrieval adds to the pins (see "The arms"
+below). Their calls have `null` for `retrieval`, which is not a retrieval failure
+and is not counted as one. The other arms, the judge prompt and the tallies are
+unchanged. No run has been made with the new arms yet.
+
 **2027-01-02: arms `c1` and `c2` are judged against each other.**
 Real-world evals run 53332146896 ran the harness at 4001845 with arms `c1,c2`, so
 `c1` is the baseline. In the four runs of 2026-12-30 the two were never judged
@@ -471,8 +478,10 @@ is real and part is reconstructed:
   and generation code (`_build_prompt`, `retrieve_chunks`, `build_index`,
   `_generate_explanation`), all unmodified and with the package's default
   settings. The traceback in the prompt is the stored text, not a rendering of
-  the reconstructed frames. Arms `c1` and `c2` change one thing, what the
-  middleware gets back from `retrieve_chunks()`.
+  the reconstructed frames. In an arm with pins, the harness puts them in the
+  source section. What the middleware gets back from `retrieve_chunks()` is changed
+  in two cases, each time to an empty list: in `b1` and `b2` always, without calling
+  the function, and in `c1` and `c2` if retrieval fails, so that the pins are kept.
 - **Reconstructed:** the exception (`real_world/replay.py`). It has the
   fixture's class name and message, and a traceback with the recorded files,
   line numbers and function names. It is not an instance of the real class.
@@ -517,6 +526,8 @@ lists those to run, and the default is `off,a`:
 |---|---|
 | `off` | Nothing: no RAG. |
 | `a` | What the package retrieves: RAG as shipped. |
+| `b1` | The pinned source of the innermost project frame, and nothing retrieved. |
+| `b2` | The pinned source of every project frame, and nothing retrieved. |
 | `c1` | The pinned source of the innermost project frame, then what the package retrieves. |
 | `c2` | The pinned source of every project frame, then what the package retrieves. |
 
@@ -535,15 +546,15 @@ frame is one span of its file:
 - nothing, if the traceback has no line number for the frame or one that is past
   the end of the file.
 
-`c1` pins the innermost project frame. If that one has no usable line, `c1` pins
-nothing, and does not take the next frame in its place. `c2` pins every project
-frame, the innermost first and then outward, and each distinct span once: two
+`c1` and `b1` pin the innermost project frame. If that one has no usable line, they
+pin nothing, and do not take the next frame in its place. `c2` and `b2` pin every
+project frame, the innermost first and then outward, and each distinct span once: two
 frames in one method give one pin, but a method and its class give two. The text is
 read from the checkout and redacted.
 
-*How the prompt differs from arm a's.* The package builds it, with the same query,
-index, `top_k`, prompt budget and chunk format. The harness only changes the source
-section: under its one heading the pins come first, then the retrieved chunks in
+*How the prompt of a `c` arm differs from arm a's.* The package builds it, with the
+same query, index, `top_k`, prompt budget and chunk format. The harness only changes
+the source section: under its one heading the pins come first, then the retrieved chunks in
 their order, without those that share a file and a line with a pin, whether or not
 that pin fit. The two parts are cut apart from each other, each as the package cuts
 a section:
@@ -571,13 +582,28 @@ things follow:
 If retrieval fails, arm `a` has the traceback alone, as in real use. `c1` and `c2`
 keep their pins, and the call's `retrieval` is `null` all the same.
 
+*What a call of a `b` arm does and does not do.* `b1` is `c1` without the index, and
+`b2` is `c2` without it:
+
+- It pins the same source as its twin, in the same order, with the same allowance
+  (`PIN_MAX_CHARS`), cut in the same way and without a label. The pins are all that
+  the source section has.
+- It does no retrieval. The package's `retrieve_chunks()` is not called, no query is
+  embedded and the index is not read.
+- `EXPLAIN_ERRORS_RAG_ENABLED` is true all the same, and so is the call's
+  `rag_enabled`, because the middleware only builds the source section then.
+- With nothing to pin, its prompt is that of arm `off`.
+- Its `retrieval` is always `null`. That is not a retrieval failure, and the counts
+  of those leave its calls out.
+
 *No pin with a line of the fix.* The audit reads the source that is indexed, but a
 frame can be in a file that is not, such as a migration. So before anything is paid
 for, the run looks for the fix's lines in the pins of its arms, by the audit's
 rules, and stops with `LEAK in a pin` if it finds one.
 
 **The index.** One per fixture, shared by all arms and built by the package's
-`build_index()` from the `.py`, `.html` and `.txt` files under `source_paths`.
+`build_index()` from the `.py`, `.html` and `.txt` files under `source_paths`. It is
+built or reused in every run, even in one whose arms do not retrieve.
 Left out are the files in `index_exclude` and, at any depth, directories with
 these names: `test`, `tests`, `locale`, and those the package leaves out by
 default (`migrations`, `static`, `media`, `venv`, `.venv`, `env`,
@@ -607,7 +633,8 @@ a fixture that reaches it probably lists more in `source_paths` than its project
   site that uses the project, that site's own code is not there.
 - If retrieval fails, the package falls back to the traceback alone. Such a
   RAG-on call has `null` for `retrieval`, and the run prints how many there were.
-  In arms `c1` and `c2` it still has its pins.
+  In arms `c1` and `c2` it still has its pins. A call of `b1` or `b2`, which has
+  `null` there too, is not one of them.
 - The judge sees no source of a site that uses the project either, and no oracle
   checks its `fix_would_work`.
 - "[Previous line repeated N more times]" is kept in the text, but the
@@ -616,7 +643,8 @@ a fixture that reaches it probably lists more in `source_paths` than its project
   size limits are not a concern for the harness.
 
 **Judging a replay.** Each arm but the baseline is one comparison: `off,a` gives
-`a` against `off`, and `a,c1,c2` gives `c1` against `a` and `c2` against `a`.
+`a` against `off`, `a,c1,c2` gives `c1` against `a` and `c2` against `a`, and
+`c1,b1` gives `b1` against `c1`.
 For each fixture and run index, the judge compares the explanation of that arm,
 the candidate, with the baseline's. The prompt, the parsing and the draw of
 positions are those of the synthetic harness (`evals/judge.py`, and `judge_all`
@@ -720,7 +748,8 @@ tag is worked out from the call's `retrieval` record alone, which is that of the
 package. So it can say `no_overlap` for a `c1` call that had the failing
 function pinned, and it counts a returned chunk that was dropped because it
 overlapped with a pin. A comparison without a retrieval record, for example
-because retrieval failed, is `unknown` and is counted apart.
+because retrieval failed, is `unknown` and is counted apart. So is every
+comparison whose candidate is `b1` or `b2`.
 
 *Provisional, and reported apart.* The judge is not calibrated yet, so no
 conclusion rests on these numbers until `judge-calibration-set` in

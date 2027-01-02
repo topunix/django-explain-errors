@@ -376,6 +376,8 @@ so and exits.
   single arm needs `--no-judge`.
   - `off`: without RAG.
   - `a`: RAG as shipped.
+  - `b1`: the pinned source of the innermost project frame, without retrieval.
+  - `b2`: the pinned source of every project frame, without retrieval.
   - `c1`: `a`, plus the pinned source of the innermost project frame.
   - `c2`: `a`, plus the pinned source of every project frame.
 
@@ -390,6 +392,8 @@ so and exits.
 
 It uses the generator's and the judge's environment variables above, and needs
 the `[rag]` extra and git. Indexes are cached, so a second run embeds only its queries.
+Calls of `b1` and `b2` have no query to embed, but the index is built in a run of these
+arms too.
 
 The embedding provider limits tokens per minute, which two runs indexing at once
 can pass. If it refuses an index build for its rate limit, the run waits 60
@@ -408,7 +412,7 @@ It writes `evals/results/real-world-<timestamp>.json` (git-ignored):
 | `fixture_set` | Always `"real_world"`. |
 | `git_sha`, `generator_model`, `embedding_model`, `runs`, `timestamp` | As in the synthetic results file. |
 | `fixtures` | By name: `repo_url`; `commit`, the source used; `frames`, how many there are and are `mapped` to the source, and which are `unmapped`; `line_drift`, how many recorded lines match the source, and the `mismatches`; `index`, its size, estimated cost and whether it was reused. |
-| `calls` | One per call, with the fields of the synthetic file except `group` and `status_code`. Each also has its `arm`. `rag_enabled` is true in every arm but `off`, and those calls also have `context`. Calls of `c1` and `c2` have `pinned`. Both are described below. |
+| `calls` | One per call, with the fields of the synthetic file except `group` and `status_code`. Each also has its `arm`. `rag_enabled` is true in every arm but `off`, and those calls also have `context`. Calls of `b1`, `b2`, `c1` and `c2` have `pinned`. Both are described below. `retrieval` is always `null` in `b1` and `b2`, which do not retrieve; that is not a failure. |
 
 Unless it was run with `--no-judge`, the file also has:
 
@@ -432,12 +436,12 @@ what the names say.
 | `skipped_pairs` | Pairs that were not judged because a call had no explanation. |
 | `judge_failures`, `judge_retries`, `judge_in_flight_retries` | Comparisons without a usable verdict, repeated judge requests, and those of them that waited for the in-flight budget. |
 | `generation` | `failures` out of `calls` that gave no explanation, both arms of the comparison together. |
-| `retrieval` | `failures` out of the RAG-on `calls` of both arms in which retrieval failed, so that the model had the traceback alone, or in `c1` and `c2` the traceback and the pins. |
+| `retrieval` | `failures` out of the `calls` of both arms that were to retrieve, in which retrieval failed, so that the model had the traceback alone, or in `c1` and `c2` the traceback and the pins. Calls of `off`, `b1` and `b2` do not count. |
 
 These fields say what the retrieved context was. Files written before them lack them:
 
-- Call `pinned` (`c1` and `c2` only): `[path, start_line, end_line]` for each pin of
-  the arm, with `path` relative to the checkout, in the order of the prompt. It is
+- Call `pinned` (`b1`, `b2`, `c1` and `c2` only): `[path, start_line, end_line]` for
+  each pin of the arm, with `path` relative to the checkout, in the order of the prompt. It is
   empty if there was nothing to pin. A pin that did not fit in the allowance for pins
   is listed here, but not in `context`.
 - Call `context` (RAG-on calls only): the pins and retrieved chunks whose text was in the
@@ -447,7 +451,7 @@ These fields say what the retrieved context was. Files written before them lack 
   budget (see "The arms" in METHODOLOGY.md), so there can be a cut in each part. The
   text of a chunk that was cut ends with the package's `...(truncated)...`. A chunk
   that did not fit is not listed. Without pins, the list is empty if retrieval failed
-  or returned nothing.
+  or returned nothing. In `b1` and `b2` it has pins alone.
 - Judgment `source_added`: `[path, start_line, end_line]` for each chunk that the
   judge's source for this comparison has besides the fixed segments, or `[]`. Like
   `overlap`, a skipped pair has it too, though the judge was not asked.
@@ -463,7 +467,7 @@ With other arms than `off,a`, the summary names the arms instead of RAG-on and
 RAG-off, and has these parts:
 
 - `By arm`: a line for each arm with its calls, generation failures, retrieval
-  failures (not for `off`), median latency, and mean prompt and completion tokens.
+  failures (not for `off`, `b1` and `b2`), median latency, and mean prompt and completion tokens.
   The means are over the calls that reported token usage.
 - One summary per comparison, under `== Arm c1 against arm a, the baseline ==`. The
   baseline's calls, tokens and cost are in each of them, so do not add them up.
@@ -1067,6 +1071,9 @@ Retrieved chunks are counted whether or not the prompt budget had room for them:
 that overlaps with a pin is left out of the prompt and still counts, so for these
 arms "retrieved" does not prove that the model saw it. The call's `context` does. A
 file without arms has one report, without headings.
+
+`b1` and `b2` do not retrieve, so their reports have two states only: "pinned", with
+the meaning above, and "not pinned", for every other location. They have no best rank.
 
 ### Limits
 

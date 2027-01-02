@@ -7,8 +7,11 @@ from collections import namedtuple
 
 OFF = "off"  # without RAG
 RAG = "a"  # RAG as shipped
-ARMS = (OFF, RAG, "c1", "c2")
+ARMS = (OFF, RAG, "b1", "b2", "c1", "c2")
 DEFAULT_ARMS = (OFF, RAG)
+
+# The arms whose calls retrieve. The others but OFF have pins alone in the prompt.
+RETRIEVING_ARMS = (RAG, "c1", "c2")
 
 
 def parse_arms(text):

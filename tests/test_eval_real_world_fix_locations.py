@@ -139,6 +139,24 @@ class LandingStateTest(CountingTestCase):
                 record = {**record, "pinned": pins, "context": context(*carried)}
                 self.assertEqual(fix_locations.landing_state(record, spans), expected)
 
+    def test_an_arm_that_does_not_retrieve(self):
+        spans = self.spans_of(VIEW)
+        views, models = self.path("views.py"), self.path("models.py")
+        pins = [[models, 1, 3], [views, 3, 9]]
+        for expected, pinned, carried in (
+            ("pinned", pins, pins),
+            ("not pinned", pins, pins[:1]),  # no room for the other one
+            ("not pinned", [[views, 4, 9]], [[views, 4, 9]]),
+            ("not pinned", [], []),
+        ):
+            for arm in ("b1", "b2"):
+                with self.subTest(expected, arm=arm, carried=carried):
+                    record = {
+                        **call(), "arm": arm, "retrieval": None,
+                        "pinned": pinned, "context": context(*carried),
+                    }
+                    self.assertEqual(fix_locations.landing_state(record, spans), expected)
+
     def test_the_best_of_the_matching_candidates_counts(self):
         views = self.path("views.py")
         record = call(
@@ -201,6 +219,22 @@ class TallyTest(CountingTestCase):
         self.assertEqual(
             fix_locations.tally_pairs(self.calls(), spans),
             {"retrieved": 1, "ranking miss": 2, "recall miss": 1},
+        )
+
+    def test_a_call_of_an_arm_that_does_not_retrieve(self):
+        pin = [self.path("views.py"), 1, 3]
+        calls = [
+            {**call(), "arm": "b1", "retrieval": None, "pinned": pinned,
+             "context": context(*pinned)}
+            for pinned in ([pin], [])
+        ]
+        spans = self.spans(METHOD, VIEW)
+        # One of its two locations is pinned in the first call, which is the better state.
+        self.assertEqual(
+            fix_locations.tally_calls(calls, spans), {"pinned": 1, "not pinned": 1}
+        )
+        self.assertEqual(
+            fix_locations.tally_pairs(calls, spans), {"pinned": 1, "not pinned": 3}
         )
 
     def test_by_location(self):
@@ -323,6 +357,77 @@ class CommandTest(CountingTestCase):
         # Without pins, the report is that of a file without arms.
         self.save(calls=[retrieved])
         self.assertEqual(plain[2:], self.run_main())
+
+    def calls_of_the_retrieving_arms(self):
+        """Calls of off, a, c1 and c2 that have every one of the STATES."""
+        root = f"/elsewhere/{self.checkout.name}/src/shop"
+        views, models = f"{root}/views.py", f"{root}/models.py"
+        pin = ["src/shop/views.py", 1, 3]
+        pins = [pin, ["src/shop/models.py", 7, 8]]
+        retrieved = call(candidate(views, 1, 3, rank=2), candidate(models, 1, 1))
+        dropped = call(candidate(views, 1, 3), candidate(models, 4, 11, rank=3, returned=False))
+        ranked = call(candidate(models, 4, 11, rank=9, survived_cut=False, returned=False), top_k=4)
+        failed = {**call(), "retrieval": None}
+        return [
+            {**call(rag_enabled=False), "arm": "off"},
+            *({**record, "arm": "a"} for record in (retrieved, dropped, ranked, failed)),
+            *(
+                {**record, "arm": "c1", "pinned": [pin], "context": context(pin)}
+                for record in (retrieved, failed)
+            ),
+            {**dropped, "arm": "c2", "pinned": pins, "context": context(*pins)},
+            {**ranked, "arm": "c2", "pinned": pins, "context": context(pin)},
+        ]
+
+    def test_the_report_of_the_retrieving_arms_is_what_it_was(self):
+        """Compared with what was printed before there were arms that only pin."""
+        path = REPO_ROOT / "tests" / "data" / "eval_real_world_fix_locations_by_arm.md"
+        self.save(calls=self.calls_of_the_retrieving_arms())
+        self.assertEqual(self.run_main(), path.read_text(encoding="utf-8").splitlines())
+
+    def test_the_report_of_an_arm_that_does_not_retrieve(self):
+        retrieving = self.calls_of_the_retrieving_arms()
+        self.save(calls=retrieving)
+        report_without_it = self.run_main()
+        # `constant` is in the file of Order.total, but not in the method.
+        view, method, constant = (
+            ["src/shop/views.py", 1, 3], ["src/shop/models.py", 7, 8], ["src/shop/models.py", 1, 1]
+        )
+        self.save(calls=[
+            *retrieving,
+            *(
+                {**call(), "arm": "b2", "retrieval": None, "pinned": [view, method, constant],
+                 "context": context(*carried)}
+                for carried in ([view, method], [view, constant], [])
+            ),
+        ])
+        lines = self.run_main()
+        start = lines.index("# Arm b2")
+        # It changes nothing in the reports of the others.
+        self.assertEqual(lines[:start], [*report_without_it, ""])
+        self.assertEqual(lines[start:], [
+            "# Arm b2",
+            "",
+            'This arm retrieves nothing. "not pinned" means that no pin in the prompt overlaps '
+            "the location.",
+            "",
+            "## Totals",
+            "",
+            "A pair is one RAG-on call and one expected fix location.",
+            "",
+            "| State | Calls, chunk level | Pairs, chunk level | Calls, file level "
+            "| Pairs, file level |",
+            "| --- | --- | --- | --- | --- |",
+            "| pinned | 2 | 3 | 2 | 4 |",
+            "| not pinned | 1 | 3 | 1 | 2 |",
+            "",
+            "## By location, chunk level",
+            "",
+            "| Fixture | Location | Group | RAG-on calls | pinned | not pinned |",
+            "| --- | --- | --- | --- | --- | --- |",
+            f"| acme_no_orders | {VIEW} | fix_in_traceback | 3 | 2 | 1 |",
+            f"| acme_no_orders | {METHOD} | fix_in_traceback | 3 | 1 | 2 |",
+        ])
 
     def test_the_report_of_a_pin_that_did_not_fit(self):
         pins = [["src/shop/models.py", 1, 1], ["src/shop/views.py", 1, 3]]

@@ -36,7 +36,8 @@ relative to the previous baseline.
 1. **retrieval-arms-eval** (harness work): compare retrieval combinations before building
    any of them. Arms:
    - (a) RAG as shipped, the baseline.
-   - (b) ast only: pinned frame, no index.
+   - (b) ast only, no index, as two sub-arms: (b1) pins the innermost project frame, (b2)
+     pins every project frame.
    - (c) ast + RAG, as two sub-arms: (c1) pins the innermost project frame, (c2) pins every
      project frame.
    - (d) ast + Jedi + RAG.

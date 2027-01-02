@@ -13,7 +13,7 @@ from itertools import chain
 from operator import itemgetter
 
 from evals.judge import format_source_section
-from evals.real_world.arms import arm_of, arms_of
+from evals.real_world.arms import RETRIEVING_ARMS, arm_of, arms_of
 from evals.real_world.audit import definitions_named, fix_line_finder
 from evals.real_world.frames import innermost_frame
 from evals.real_world.rejudge import pair_of
@@ -347,11 +347,14 @@ def tally(judgments, calls):
 
 
 def tally_retrieval(calls):
-    """Count the RAG-on calls where retrieval failed, whose prompt then has only the
-    traceback and, in an arm that pins source, the pins.
+    """Count the calls where retrieval failed, out of those in arms that retrieve. The
+    prompt then has only the traceback and, in an arm that pins source, the pins.
     """
-    rag_on = [call for call in calls if call["rag_enabled"]]
-    return {"failures": sum(call["retrieval"] is None for call in rag_on), "calls": len(rag_on)}
+    retrieving = [call for call in calls if arm_of(call) in RETRIEVING_ARMS]
+    return {
+        "failures": sum(call["retrieval"] is None for call in retrieving),
+        "calls": len(retrieving),
+    }
 
 
 def describe_arms(calls):
@@ -362,7 +365,7 @@ def describe_arms(calls):
         of_arm = [call for call in calls if arm_of(call) == arm]
         failures = tally_generation(of_arm)["failures"]
         parts = [f"{len(of_arm)} calls", f"{failures} generation failures"]
-        if of_arm[0]["rag_enabled"]:
+        if arm in RETRIEVING_ARMS:
             parts.append(f"{tally_retrieval(of_arm)['failures']} retrieval failures")
         latency = statistics.median(call["latency_seconds"] for call in of_arm)
         parts.append(f"median latency {latency:.2f}s")
