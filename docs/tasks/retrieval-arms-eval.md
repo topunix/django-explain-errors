@@ -24,8 +24,14 @@ entry does not say.
      `PIN_MAX_CHARS` in `evals/real_world/replay.py`. The retrieved chunks keep the
      room they have in arm (a). In the fix-location report, "pinned" counts only a
      pin that the prompt carried.
-3. Later PRs: arm (f), then (b), then (d) and (e), and the new synthetic
-   fixtures.
+3. Arm (b), ast only, as sub-arms (b1) and (b2), harness-side. Built, on the
+   real-world set: `--arms` with `b1` and `b2`, which have the pins and the pin
+   allowance of (c1) and (c2) and do not retrieve, `RETRIEVING_ARMS` in
+   `evals/real_world/arms.py` as the one place that says which arms do, the check that
+   no pin has a line of the fix, retrieval failures counted only in arms that retrieve,
+   and the fix-location report with the states "pinned" and "not pinned". No run has
+   been made with them yet.
+4. Later PRs: arm (f), then (d) and (e), and the new synthetic fixtures.
 
 ## Landing states
 
@@ -91,6 +97,19 @@ Dated 2027-01-02. These are topunix's decisions.
   doing better where the fix is in another project frame and (c1) where it is in
   the innermost one, so the leaning to the innermost frame only, on cost, stands
   and is still not a decision.
+
+Dated 2027-01-02, on arm (b). topunix delegated this call.
+
+- Arm (b) is built before arm (f). It is small now that the pins exist, and it needs no
+  design decision, while arm (f) does. This reorders two PRs inside this task. The
+  roadmap queue is unchanged, and the call rests on no provisional result.
+- (b) is two sub-arms, so that each differs from its (c) twin by the index alone: (b1)
+  from (c1), and (b2) from (c2).
+- The index is still built or reused in every run, even if no arm of the run retrieves.
+- `retrieval` is `null` in a (b) call. That is not a retrieval failure, and the call is
+  not counted as one.
+- The fix-location report has two states for a (b) arm, "pinned" and "not pinned", and
+  no best rank.
 
 ## Known evidence
 

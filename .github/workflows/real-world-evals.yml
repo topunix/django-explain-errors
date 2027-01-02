@@ -8,7 +8,7 @@ on:
         type: number
         default: 3
       arms:
-        description: "Comma-separated arms, the baseline first, such as a,c1,c2 (harness --arms). Empty uses the harness default, off,a: without and with RAG."
+        description: "Comma-separated arms, the baseline first, such as a,c1,c2 (harness --arms). The arms are off, a, b1, b2, c1 and c2. Empty uses the harness default, off,a: without and with RAG."
         type: string
         default: ""
       fixture:
