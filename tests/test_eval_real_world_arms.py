@@ -51,8 +51,14 @@ class ArmsTest(unittest.TestCase):
     def test_the_first_is_the_baseline(self):
         self.assertEqual(comparisons(["off", "a"]), [("a", "off")])
         self.assertEqual(comparisons(["a", "c1", "c2"]), [("c1", "a"), ("c2", "a")])
+        self.assertEqual(comparisons(["a", "b1", "b2"]), [("b1", "a"), ("b2", "a")])
         self.assertEqual(comparisons(["a"]), [])
         self.assertEqual(comparisons([]), [])
+
+    def test_a_twin_without_retrieval_against_the_arm_with_it(self):
+        [comparison] = comparisons(["c1", "b1"])
+        self.assertEqual((comparison.candidate, comparison.baseline), ("b1", "c1"))
+        self.assertEqual(comparison.key, "b1_vs_c1")
 
     def test_the_arms_of_a_file(self):
         calls = [call(arm, fixture=fixture) for fixture in "fg" for arm in ("c2", "off", "a")]

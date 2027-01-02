@@ -146,6 +146,8 @@ def replay(middleware, prepared, index, arms, runs):
     calls = []
     for arm in arms:
         with override_settings(
+            # Also in an arm that pins source and does not retrieve: the middleware
+            # only builds the source section with RAG on.
             EXPLAIN_ERRORS_RAG_ENABLED=arm != OFF,
             **index_settings(fixture, checkout, index.path),
         ):

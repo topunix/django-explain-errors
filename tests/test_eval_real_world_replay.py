@@ -496,10 +496,12 @@ class PromptTest(ClientTestCase):
 
     @contextlib.contextmanager
     def without_index(self, **retrieval):
-        with patch("explain_errors.middleware.retrieve_chunks", **retrieval), patch.object(
+        with patch(
+            "explain_errors.middleware.retrieve_chunks", **retrieval
+        ) as retrieve, patch.object(
             self, "get_index", return_value=[SimpleNamespace(path="unused")]
         ):
-            yield
+            yield retrieve
 
     def pins_section(self):
         """What both pins of arm c2 are in the prompt, and how it begins."""
@@ -638,6 +640,71 @@ class PromptTest(ClientTestCase):
         (rag_prompt, rag), (prompt, record) = self.call_arms("a", "c1")
         self.assertEqual(prompt, rag_prompt)
         self.assertEqual((record["pinned"], record["context"]), ([], rag["context"]))
+
+    def call_without_retrieval(self, *arms, **settings):
+        """The call() of each of `arms`, which are to retrieve nothing."""
+        with self.without_index() as retrieve:
+            calls = list(self.call_arms(*arms, **settings))
+        retrieve.assert_not_called()
+        # Nothing was embedded, and nothing else was asked of the API.
+        self.assertEqual(
+            {name for name, *_ in self.client.method_calls}, {"chat.completions.create"}
+        )
+        return calls
+
+    def test_the_pins_alone_in_an_arm_that_does_not_retrieve(self):
+        [(off_prompt, _), (b1_prompt, b1), (b2_prompt, b2)] = self.call_without_retrieval(
+            "off", "b1", "b2"
+        )
+        both = self.pins_section()
+        innermost = both.partition(f"{self.TITLE_PIN}\n\n")[0] + self.TITLE_PIN
+        self.assertEqual(b1_prompt, f"{off_prompt}\n\n{innermost}")
+        self.assertEqual(b2_prompt, f"{off_prompt}\n\n{both}")
+        self.assertEqual([chunk["text"] for chunk in b1["context"]], [self.TITLE_PIN])
+        self.assertEqual(
+            [chunk["text"] for chunk in b2["context"]], [self.TITLE_PIN, self.TITLES_PIN]
+        )
+        # As in the arm with the same pins, had that one retrieved nothing.
+        with self.retrieving():
+            twins = [prompt for prompt, _ in self.call_arms("c1", "c2")]
+        self.assertEqual([b1_prompt, b2_prompt], twins)
+
+    def test_the_cut_in_an_arm_that_does_not_retrieve(self):
+        section = self.pins_section()
+        title = section.index(self.TITLE_PIN)
+        for arm, allowance, texts in (
+            ("b1", title + 5, [self.TITLE_PIN[:5]]),
+            ("b2", title + 5, [self.TITLE_PIN[:5]]),
+            ("b2", section.index(self.TITLES_PIN) + 5, [self.TITLE_PIN, self.TITLES_PIN[:5]]),
+        ):
+            with self.subTest(arm, allowance=allowance), patch(
+                "evals.real_world.replay.PIN_MAX_CHARS", allowance
+            ):
+                # The budget for retrieved chunks has no say in it.
+                [(prompt, record)] = self.call_without_retrieval(
+                    arm, EXPLAIN_ERRORS_RAG_MAX_PROMPT_CHARS=0
+                )
+                note = "\n...(truncated)..."
+                self.assertEqual(
+                    self.source_section(prompt, record), f"\n\n{section[:allowance]}{note}"
+                )
+                self.assertEqual(
+                    [chunk["text"] for chunk in record["context"]], [*texts[:-1], texts[-1] + note]
+                )
+
+    def test_nothing_to_pin_in_an_arm_that_does_not_retrieve(self):
+        for what, traceback, arms in (
+            ("no usable line", LONG_TRACEBACK.replace("line 6, in title", "line 600, in title"),
+             ["b1"]),
+            ("no project frame", LONG_TRACEBACK.replace("/srv/acme/src/shop/", "/elsewhere/"),
+             ["b1", "b2"]),
+        ):
+            with self.subTest(what):
+                self.TRACEBACK = traceback
+                (off_prompt, _), *calls = self.call_without_retrieval("off", *arms)
+                for prompt, record in calls:
+                    self.assertEqual(prompt, off_prompt)
+                    self.assertEqual((record["pinned"], record["context"]), ([], []))
 
     @requires_sqlite_vec
     def test_the_arm_of_a_call(self):
@@ -916,10 +983,11 @@ class ArmsOptionTest(unittest.TestCase):
     def test_the_order_is_kept(self):
         self.assertEqual(self.parse(), ("off", "a"))
         self.assertEqual(self.parse("--no-judge", "--arms", "c2,off,c1"), ("c2", "off", "c1"))
+        self.assertEqual(self.parse("--arms", "c1,b2,b1"), ("c1", "b2", "b1"))
 
     def test_errors(self):
         for value, message in (
-            ("a,b", "no arm named 'b'. The arms are off, a, c1, c2"),
+            ("a,b", "no arm named 'b'. The arms are off, a, b1, b2, c1, c2"),
             ("a, c1", "no arm named ' c1'"),
             ("", "no arm named ''"),
             ("a,c1,a", "an arm is listed twice in 'a,c1,a'"),
@@ -1217,12 +1285,15 @@ class RunTest(RunTestCase):
         ).replace("line 3, in latest_order", "line 7, in other")
         self.assertNotEqual(traceback, TRACEBACK)
         (self.fixtures_dir / FIXTURE["name"] / "traceback.txt").write_text(traceback)
-        result = self.run_main("--arms", "a,c1", "--no-judge")
-        self.assertEqual(result.returncode, 1, result.stdout)
-        self.assertIn(
-            "acme_no_orders: LEAK in a pin: return render_empty_order_page(request)", result.stderr
-        )
-        self.assertNotIn("indexing", result.stdout)
+        for arms in ("a,c1", "off,b1", "off,b2"):
+            with self.subTest(arms):
+                result = self.run_main("--arms", arms, "--no-judge")
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertIn(
+                    "acme_no_orders: LEAK in a pin: return render_empty_order_page(request)",
+                    result.stderr,
+                )
+                self.assertNotIn("indexing", result.stdout)
         # The arms without pins do not have it.
         self.assertEqual(self.run_main("--no-judge").returncode, 0)
 
