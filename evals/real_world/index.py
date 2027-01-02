@@ -3,6 +3,7 @@ and kept for later runs.
 """
 import hashlib
 import json
+import time
 from collections import namedtuple
 from unittest.mock import patch
 
@@ -37,6 +38,11 @@ CHARS_PER_TOKEN = 3
 # twice Django's own. A fixture above it has probably listed too much.
 MAX_INDEX_COST = 0.10
 
+# The embedding provider limits tokens per minute, and two runs indexing at once
+# can pass the limit. Each attempt embeds the fixture from the start again.
+INDEX_MAX_ATTEMPTS = 5
+INDEX_RETRY_WAIT_SECONDS = 60
+
 IndexInfo = namedtuple("IndexInfo", ["path", "files", "chunks", "cost", "reused"])
 
 
@@ -52,11 +58,12 @@ def index_settings(fixture, checkout, index_path):
     }
 
 
-def get_index(fixture, checkout, allow_cost=False):
+def get_index(fixture, checkout, allow_cost=False, sleep=time.sleep):
     """The IndexInfo of the fixture's index, built on first use and reused until
     what goes into it changes. Prints its size and estimated cost before any
     text is embedded. Raises IndexBuildError if the cost is above
-    MAX_INDEX_COST and `allow_cost` is false.
+    MAX_INDEX_COST and `allow_cost` is false, or if embedding fails. `sleep`
+    waits out a rate limit (see _build_within_rate_limit).
     """
     files = [
         str(checkout / path) for path in source_files(fixture, checkout)
@@ -82,11 +89,29 @@ def get_index(fixture, checkout, allow_cost=False):
     # The package can only leave out whole directories, by name.
     with patch("explain_errors.rag.indexer.discover_files", return_value=files), \
             override_settings(**index_settings(fixture, checkout, path)):
+        _build_within_rate_limit(fixture.name, sleep)
+    return info
+
+
+def _build_within_rate_limit(name, sleep):
+    """build_index(), started again after a wait while the provider's rate limit
+    refuses it. An account out of quota gets the same error, which no wait ends.
+    """
+    for attempt in range(1, INDEX_MAX_ATTEMPTS + 1):
         try:
             build_index()
+            return
         except openai.OpenAIError as exc:
-            raise IndexBuildError(f"{fixture.name}: embedding failed: {exc}") from exc
-    return info
+            worth_waiting = (
+                isinstance(exc, openai.RateLimitError) and exc.code != "insufficient_quota"
+            )
+            if not worth_waiting or attempt == INDEX_MAX_ATTEMPTS:
+                raise IndexBuildError(f"{name}: embedding failed: {exc}") from exc
+        print(
+            f"{name}: rate limited on attempt {attempt} of {INDEX_MAX_ATTEMPTS}, "
+            f"waiting {INDEX_RETRY_WAIT_SECONDS} seconds"
+        )
+        sleep(INDEX_RETRY_WAIT_SECONDS)
 
 
 def _chunks(files):

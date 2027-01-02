@@ -10,6 +10,7 @@ from unittest.mock import MagicMock, call, patch
 from evals.fixtures import Fixture
 from evals.judge import (
     IN_FLIGHT_MAX_RETRIES,
+    RAW_REPLY_MAX_CHARS,
     SIDE_RESULT_KEYS,
     JudgeParseError,
     _explanation_states_specific_details,
@@ -288,6 +289,70 @@ class CompareJudgeFailureTest(unittest.TestCase):
 
         self.assertTrue(result["judge_failure"])
         self.assertIn("judge endpoint down", result["error"])
+
+
+class CompareRawReplyTest(unittest.TestCase):
+
+    def _compare(self, client, rag_off="off"):
+        return compare(
+            client, "m", "tb", _make_fixture(), "src", rag_off, "on",
+            rng=_FixedRng(0.1), sleep=lambda s: None,
+        )
+
+    def test_an_unparseable_reply_is_recorded(self):
+        result = self._compare(_client_returning("not json"))
+
+        self.assertTrue(result["judge_failure"])
+        self.assertEqual(result["raw_reply"], "not json")
+
+    def test_a_reply_failing_the_empty_claims_guard_is_recorded(self):
+        payload = json.loads(VALID_RESPONSE)
+        payload["a"]["claims"] = payload["b"]["claims"] = []
+        reply = json.dumps(payload)
+
+        result = self._compare(_client_returning(reply), rag_off="Call `post_preview`.")
+
+        self.assertIn("empty claims list", result["error"])
+        self.assertEqual(result["raw_reply"], reply)
+
+    def test_a_long_reply_is_cut(self):
+        reply = "x" * RAW_REPLY_MAX_CHARS + "cut off"
+
+        result = self._compare(_client_returning(reply))
+
+        self.assertEqual(RAW_REPLY_MAX_CHARS, 4000)
+        self.assertEqual(result["raw_reply"], "x" * 4000)
+
+    def test_a_reply_cut_off_at_the_output_cap_is_recorded(self):
+        client = MagicMock()
+        client.chat.completions.create.return_value = _reply('{"a": {', finish_reason="length")
+
+        result = self._compare(client)
+
+        self.assertEqual(result["raw_reply"], '{"a": {')
+
+    def test_none_without_a_reply(self):
+        import openai
+
+        for name, outcome in (
+            ("API error", {"side_effect": _openai_error(openai.AuthenticationError, 401)}),
+            ("empty reply", {"return_value": _reply(None)}),
+            ("output cap", {"return_value": _reply(None, finish_reason="length")}),
+        ):
+            with self.subTest(name):
+                client = MagicMock()
+                client.chat.completions.create.configure_mock(**outcome)
+
+                result = self._compare(client)
+
+                self.assertTrue(result["judge_failure"])
+                self.assertIsNone(result["raw_reply"])
+
+    def test_a_successful_judgment_has_no_such_field(self):
+        result = self._compare(_client_returning(VALID_RESPONSE))
+
+        self.assertFalse(result["judge_failure"])
+        self.assertNotIn("raw_reply", result)
 
 
 class CompareIncludesClaimsInResultTest(unittest.TestCase):

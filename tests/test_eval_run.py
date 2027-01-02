@@ -267,6 +267,11 @@ class TallyLatencyAndUsageTest(unittest.TestCase):
         self.assertIsNotNone(cost)
         self.assertAlmostEqual(cost, 0.0001 + 0.0005)
 
+    def test_estimate_cost_for_the_judge_on_the_anthropic_api(self):
+        cost = estimate_cost_usd("claude-sonnet-5", 1_000_000, 1_000_000)
+        self.assertIsNotNone(cost)
+        self.assertAlmostEqual(cost, 2.00 + 10.00)
+
 
 class BuildJudgeSourceTest(unittest.TestCase):
     """Runs tests/_eval_judge_source_helper.py in a subprocess -- see its

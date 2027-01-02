@@ -319,6 +319,10 @@ PRICING_PER_1K_TOKENS = {
     # OpenRouter billed $1.36 for that day -- this entry reproduces $1.36
     # from those counts.
     "anthropic/claude-sonnet-5": {"prompt": 0.002, "completion": 0.01},
+    # The Anthropic API model ID: the same model and rates as the OpenRouter
+    # entry above ($2.00 / $10.00 per 1M tokens), checked 2026-12-29 against
+    # https://platform.claude.com/docs/en/models/sonnet-5/overview.
+    "claude-sonnet-5": {"prompt": 0.002, "completion": 0.01},
 }
 
 

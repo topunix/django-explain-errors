@@ -776,6 +776,131 @@ class IndexTest(ClientTestCase):
         self.client.embeddings.create.side_effect = None
 
 
+def _rate_limit_error(code="rate_limit_exceeded"):
+    """The openai SDK's RateLimitError without its httpx request and response
+    (which httpx package openai imports varies by openai version).
+    """
+    import openai
+
+    error = openai.RateLimitError.__new__(openai.RateLimitError)
+    error.args = ("slow down",)
+    error.code = code
+    return error
+
+
+class IndexRetryTest(ReplayTestCase):
+    """build_index() is a mock, so these run without sqlite-vec."""
+
+    def setUp(self):
+        super().setUp()
+        self.sleeps = []
+        self.output = io.StringIO()
+
+    def build(self, *errors):
+        """get_index() where build_index() raises each of `errors` in turn."""
+        with patch.object(index_module, "build_index", side_effect=[*errors, None]) as build:
+            self.build_index = build
+            with contextlib.redirect_stdout(self.output):
+                return get_index(self.fixture(), self.fetch(), sleep=self.sleeps.append)
+
+    def waits_printed(self):
+        return [line for line in self.output.getvalue().splitlines() if "rate limited" in line]
+
+    def test_a_later_attempt_succeeds(self):
+        info = self.build(_rate_limit_error(), _rate_limit_error())
+        self.assertFalse(info.reused)
+        self.assertEqual(self.build_index.call_count, 3)
+        self.assertEqual(self.sleeps, [60, 60])
+        self.assertEqual(
+            self.waits_printed(),
+            [
+                "acme_no_orders: rate limited on attempt 1 of 5, waiting 60 seconds",
+                "acme_no_orders: rate limited on attempt 2 of 5, waiting 60 seconds",
+            ],
+        )
+
+    def test_rate_limited_on_every_attempt(self):
+        with self.assertRaisesRegex(IndexBuildError, "acme_no_orders: embedding failed: slow down"):
+            self.build(*[_rate_limit_error() for _ in range(5)])
+        self.assertEqual(self.build_index.call_count, 5)
+        self.assertEqual(self.sleeps, [60] * 4)
+        self.assertEqual(len(self.waits_printed()), 4)
+
+    def test_errors_raised_at_once(self):
+        import openai
+
+        for error in (_rate_limit_error("insufficient_quota"), openai.OpenAIError("too many tokens")):
+            with self.subTest(error=error):
+                with self.assertRaisesRegex(IndexBuildError, "embedding failed"):
+                    self.build(error)
+                self.assertEqual(self.build_index.call_count, 1)
+                self.assertEqual(self.sleeps, [])
+                self.assertEqual(self.waits_printed(), [])
+
+    def test_the_out_of_quota_error_the_sdk_makes(self):
+        """The real client, so that a change to where it puts the code shows."""
+        import openai
+
+        try:
+            import httpx2 as httpx
+        except ImportError:
+            import httpx
+
+        response = httpx.Response(
+            429, json={"error": {"message": "no quota", "code": "insufficient_quota"}},
+            request=httpx.Request("POST", "https://embed.invalid/embeddings"),
+        )
+        error = openai.OpenAI(api_key="test-key")._make_status_error_from_response(response)
+
+        with self.assertRaises(IndexBuildError):
+            self.build(error)
+        self.assertEqual(self.sleeps, [])
+
+
+@requires_sqlite_vec
+class IndexFailedAttemptTest(ClientTestCase):
+    """An index file at the fixture's index path is reused without rebuilding, so
+    a failed attempt must leave none. The package's own build_index() runs here.
+    """
+
+    def index_files(self):
+        return list((self.checkouts_dir / index_module.INDEXES_DIRNAME).iterdir())
+
+    def test_no_file_is_left(self):
+        embed = self.client.embeddings.create.side_effect
+        files_at_each_wait = []
+
+        def limited_after_the_first_batch(model, input):
+            if self.client.embeddings.create.call_count > 1:
+                raise _rate_limit_error()
+            return embed(model=model, input=input)
+
+        self.client.embeddings.create.side_effect = limited_after_the_first_batch
+        with patch("explain_errors.rag.indexer.EMBED_BATCH_SIZE", 1), \
+                contextlib.redirect_stdout(io.StringIO()), \
+                self.assertRaisesRegex(IndexBuildError, "slow down"):
+            get_index(
+                self.fixture(), self.fetch(),
+                sleep=lambda seconds: files_at_each_wait.append(self.index_files()),
+            )
+        self.assertEqual(files_at_each_wait, [[]] * 4)
+        self.assertEqual(self.index_files(), [])
+
+    def test_the_attempt_after_a_failed_one_builds_the_index(self):
+        embed = self.client.embeddings.create.side_effect
+        errors = [_rate_limit_error()]
+
+        def limited_once(model, input):
+            if errors:
+                raise errors.pop()
+            return embed(model=model, input=input)
+
+        self.client.embeddings.create.side_effect = limited_once
+        with contextlib.redirect_stdout(io.StringIO()):
+            info = get_index(self.fixture(), self.fetch(), sleep=lambda seconds: None)
+        self.assertEqual(self.index_files(), [info.path])
+
+
 class ArmsOptionTest(unittest.TestCase):
 
     def parse(self, *argv):

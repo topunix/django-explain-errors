@@ -220,6 +220,9 @@ RETRY_AFTER_MAX_SECONDS = 60.0
 # without content, so the cap leaves roughly 2.7x headroom.
 JUDGE_MAX_TOKENS = 32000
 
+# How much of a reply that could not be used is kept in its judge failure record.
+RAW_REPLY_MAX_CHARS = 4000
+
 # Jitter must never touch the position rng passed to `compare`: drawing from
 # it would shift every later A/B assignment depending on how many retries
 # happened to occur.
@@ -493,7 +496,9 @@ def compare(
     Returns a dict recording which side won ("rag_on", "rag_off", or "tie"),
     the randomized A/B mapping (`rag_on_is_a`), and the raw per-question
     answers -- or, on any failure to get a well-formed response, a judge
-    failure record with the mapping still included.
+    failure record with the mapping still included. Its `raw_reply` is the
+    first RAW_REPLY_MAX_CHARS characters of a reply that failed with
+    JudgeParseError, and None if there was no reply.
     """
     if rag_on_is_a is None:
         rng = rng if rng is not None else random
@@ -510,6 +515,7 @@ def compare(
     # model was paid for either way.
     tokens = {"prompt_tokens": None, "completion_tokens": None}
     retries = in_flight_retries = 0
+    raw_text = None
     try:
         raw_text, retries, in_flight_retries = create_with_retry(
             lambda: client.chat.completions.create(
@@ -539,11 +545,15 @@ def compare(
     except Exception as exc:
         retries = getattr(exc, "retries", retries)
         in_flight_retries = getattr(exc, "in_flight_retries", in_flight_retries)
+        raw_reply = None
+        if isinstance(exc, JudgeParseError) and raw_text is not None:
+            raw_reply = raw_text[:RAW_REPLY_MAX_CHARS]
         return {
             "fixture": fixture.name,
             "group": fixture.group,
             "judge_failure": True,
             "error": str(exc),
+            "raw_reply": raw_reply,
             "rag_on_is_a": rag_on_is_a,
             "winner": None,
             "winner_side": None,
