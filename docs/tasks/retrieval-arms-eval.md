@@ -87,7 +87,10 @@ Dated 2027-01-02. These are topunix's decisions.
   provisional until judge-calibration-set passes.
 - The queue order is unchanged.
 - Over two runs, the results lean to pinning the innermost project frame only, on
-  cost. That is a leaning, not a decision.
+  cost. That is a leaning, not a decision. Judged head to head the two drew, (c2)
+  doing better where the fix is in another project frame and (c1) where it is in
+  the innermost one, so the leaning to the innermost frame only, on cost, stands
+  and is still not a decision.
 
 ## Known evidence
 
@@ -147,7 +150,8 @@ part of the report.
 Provisional, as the roadmap entry requires. Run 2: Real-world evals run 52658541296,
 `real-world-20261230T022607Z.json`, harness at 9845351, runs 3, seed 42. For the
 rest, see "Real-world set (provisional)" in `evals/README.md`. (c1) and (c2) were
-each judged against (a), never against each other.
+each judged against (a). They were not judged against each other in runs 1 to 4.
+Run 5 (below) does it.
 
 | Against arm (a) | Arm wins | (a) wins | Ties |
 |---|---|---|---|
@@ -201,3 +205,21 @@ verdict in 61 (75%), with Cohen's kappa 0.58. 4 changed from one side to the oth
 and 16 changed to or from a tie. It was 33 of 40 for (c1) and 28 of 41 for (c2).
 This is the judge's agreement with itself, not with a human. For the rest, see
 "Real-world set (provisional)" in `evals/README.md`.
+
+Run 5, (c2) against (c1) head-to-head (provisional): Real-world evals run
+53332146896, `real-world-20270102T175528Z.json`, harness at 4001845, runs 3,
+seed 42. (c1) is the baseline.
+
+| (c2) against (c1) | (c2) wins | (c1) wins | Ties |
+|---|---|---|---|
+| Overall | 16 | 14 | 12 |
+| Fix in traceback | 13 | 11 | 6 |
+| Fix outside traceback | 3 | 3 | 6 |
+
+Wins by where the fix sits in the traceback, as (c2) wins, (c1) wins, ties:
+
+| Fix location is in | Fixtures | (c2), (c1), ties |
+|---|---|---|
+| the innermost project frame | 4 | 3, 7, 2 |
+| another project frame | 5 | 10, 3, 2 |
+| no frame | 5 | 3, 4, 8 |
