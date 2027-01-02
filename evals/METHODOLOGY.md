@@ -2,6 +2,18 @@
 
 History of how the eval questions evolved and harness bugs that affected past results. Current results and limitations are in README.md.
 
+**2026-12-30: four real-world runs, and the judge is reached by another route.**
+The first two ran the harness at 9845351: a re-baseline of arm `a` against `off` under the
+judge source of the entry below (run 52653411258), and arms `c1` and `c2` against
+`a` (run 52658541296). The judge model is the same, `claude-sonnet-5`, now called
+through the Anthropic API. Earlier runs used `anthropic/claude-sonnet-5` through
+OpenRouter. The re-baseline and the run of 2026-12-27 differ in both the judge's
+source and the generated explanations, so they are not a before and after.
+Two more runs followed on the same commit: run 52675588117 judged every pair of
+run 52658541296 again, to see how often the judge repeats its own verdict, and
+run 52675649666 generated and judged arms `a`, `c1` and `c2` again with seed 43.
+Results are provisional and are in "Real-world set (provisional)" in README.md.
+
 **2026-12-29: the judge is shown the retrieved context, on the real-world set.**
 Before this, the judge had one fixed source per fixture: the expected fix
 locations and the function of the innermost project frame. It never saw what RAG

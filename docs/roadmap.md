@@ -75,10 +75,12 @@ relative to the previous baseline.
    - Take up the retrieval-default strategic question if (b) or (e) comes close to (c).
    - Consider hybrid keyword plus vector retrieval for the package only if (f) beats (a),
      and compare it against (c) before choosing.
+   Arms (c1) and (c2) have been run, with provisional results (see "Real-world set
+   (provisional)" in `evals/README.md`).
    May be built and run before judge-calibration-set. Until the judge configuration used
    passes calibration, report results as provisional and do not apply the decision rules
    above.
-   Verify: `evals/README.md` records a harness run comparing these arms.
+   Verify: `evals/README.md` records harness runs of arms (a) to (d) and (f).
 
 2. **judge-calibration-set** (harness work): measure how often the judge agrees with a
    human, instead of assuming it.
@@ -146,7 +148,11 @@ relative to the previous baseline.
    `tracebacks.py` heuristic): choosing the failing project frame needs one answer to
    "which frames are project frames", so consolidate first or in the same branch.
    Resolve before starting (owner decisions, no defaults chosen here):
-   - (a) Innermost project frame only, or every project frame.
+   - (a) Innermost project frame only, or every project frame. Over two provisional arms
+     runs, (c1) and (c2) did about equally against arm (a), and (c1) adds 22% to arm (a)'s
+     prompt tokens against 74% for (c2), so the results lean to the innermost frame only on
+     cost; this is not settled until the results are non-provisional (see "Real-world set
+     (provisional)" in `evals/README.md`).
    - (b) Fallback line window size.
    Test with the harness before and after. missing_post_key is the target case.
    Gated: ships only if arm (c) beats arm (a) in non-provisional retrieval-arms-eval results.
