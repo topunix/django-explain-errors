@@ -174,8 +174,10 @@ def explain(middleware, fixture, mapped, checkout, exception, pins=(), retrievin
     formatting = patch("explain_errors.middleware.format_chunks_for_prompt", format_section)
     if not retrieving:
         retrieval = without_retrieval()
+    elif pins:
+        retrieval = surviving_retrieval_failure()
     else:
-        retrieval = surviving_retrieval_failure() if pins else nullcontext()
+        retrieval = nullcontext()
     with recorded_text(fixture, mapped), retrieval, formatting:
         prompt = middleware._build_prompt(exception)
     # Not in format_section(), where the middleware would catch an error in it.

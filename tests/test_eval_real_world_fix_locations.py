@@ -389,7 +389,7 @@ class CommandTest(CountingTestCase):
         retrieving = self.calls_of_the_retrieving_arms()
         self.save(calls=retrieving)
         report_without_it = self.run_main()
-        # The third one pins another part of the file that Order.total is in.
+        # `constant` is in the file of Order.total, but not in the method.
         view, method, constant = (
             ["src/shop/views.py", 1, 3], ["src/shop/models.py", 7, 8], ["src/shop/models.py", 1, 1]
         )
