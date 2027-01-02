@@ -868,11 +868,10 @@ class IndexFailedAttemptTest(ClientTestCase):
 
     def test_no_file_is_left(self):
         embed = self.client.embeddings.create.side_effect
-        calls, files_at_each_wait = [], []
+        files_at_each_wait = []
 
         def limited_after_the_first_batch(model, input):
-            calls.append(input)
-            if len(calls) > 1:
+            if self.client.embeddings.create.call_count > 1:
                 raise _rate_limit_error()
             return embed(model=model, input=input)
 

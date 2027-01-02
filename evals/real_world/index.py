@@ -102,8 +102,10 @@ def _build_within_rate_limit(name, sleep):
             build_index()
             return
         except openai.OpenAIError as exc:
-            passes = isinstance(exc, openai.RateLimitError) and exc.code != "insufficient_quota"
-            if not passes or attempt == INDEX_MAX_ATTEMPTS:
+            worth_waiting = (
+                isinstance(exc, openai.RateLimitError) and exc.code != "insufficient_quota"
+            )
+            if not worth_waiting or attempt == INDEX_MAX_ATTEMPTS:
                 raise IndexBuildError(f"{name}: embedding failed: {exc}") from exc
         print(
             f"{name}: rate limited on attempt {attempt} of {INDEX_MAX_ATTEMPTS}, "
