@@ -149,10 +149,11 @@ relative to the previous baseline.
    "which frames are project frames", so consolidate first or in the same branch.
    Resolve before starting (owner decisions, no defaults chosen here):
    - (a) Innermost project frame only, or every project frame. Over two provisional arms
-     runs, (c1) and (c2) did about equally against arm (a), and (c1) adds 22% to arm (a)'s
-     prompt tokens against 74% for (c2), so the results lean to the innermost frame only on
-     cost; this is not settled until the results are non-provisional (see "Real-world set
-     (provisional)" in `evals/README.md`).
+     runs, (c1) and (c2) did about equally against arm (a), judged head to head the two
+     arms drew (16, 14, and 12 ties), and (c1) adds 22% to arm (a)'s prompt tokens against
+     74% for (c2), so the results lean to the innermost frame only on cost; this is not
+     settled until the results are non-provisional (see "Real-world set (provisional)" in
+     `evals/README.md`).
    - (b) Fallback line window size.
    Test with the harness before and after. missing_post_key is the target case.
    Gated: ships only if arm (c) beats arm (a) in non-provisional retrieval-arms-eval results.
